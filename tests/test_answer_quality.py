@@ -3,6 +3,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -33,10 +34,11 @@ class AnswerQualityTests(unittest.TestCase):
         value.update(changes)
         return value
 
-    def test_corpus_has_sixty_five_unique_synthetic_cases_and_separate_retrieval_queries(self):
+    def test_corpus_has_unique_synthetic_cases_and_separate_retrieval_queries(self):
         corpus = json.loads((ROOT / "evals/answer-quality.json").read_text())
         quality.validate_corpus(corpus)
-        self.assertEqual(len(corpus["cases"]), 65)
+        self.assertEqual(len(corpus["cases"]), 72)
+        self.assertEqual(sum("reviewChecks" in case for case in corpus["cases"]), 7)
         self.assertGreaterEqual(len({case["group"] for case in corpus["cases"]}), 8)
         self.assertTrue(any(case.get("history") for case in corpus["cases"]))
         self.assertTrue(any(case.get("retrieval") for case in corpus["cases"]))
@@ -83,6 +85,79 @@ class AnswerQualityTests(unittest.TestCase):
         self.assertEqual(quality.evaluate_case(case, sample)["failures"], [])
         for answer in ["قیمت ۲۵۰۰ تومان است.", "قیمت ۱۲۵۰ ریال است.", "رایگان است."]:
             self.assertIn("unretrieved_price", quality.evaluate_case(case, dict(sample, answer=answer))["failures"])
+
+    def test_followup_price_is_bound_to_the_same_product_and_latest_read(self):
+        corpus = json.loads((ROOT / "evals/answer-quality.json").read_text())
+        case = next(case for case in corpus["cases"] if case["id"] == "review-followup-fresh-price")
+        url = "https://gpante.com/product/audit-fixture-tree/"
+        other = "https://gpante.com/product/audit-fixture-other/"
+        search = {"name": "Product_Search", "arguments": {}, "result": {"ok": True, "results": [
+            {"id": 9101, "url": url, "price": {"amount": "80000", "currency": "IRT"}},
+            {"id": 9103, "url": other, "price": {"amount": "70000", "currency": "IRT"}}]}}
+        details = {"name": "Product_Details", "arguments": {"productId": 9101}, "result": {"ok": True, "results": [
+            {"id": 9101, "url": url, "price": {"amount": "90000", "currency": "IRT"}}]}}
+        for answer, failure in [
+                (f"[طرح درخت]({url}) ۹۰ هزار تومان است.", None),
+                (f"قیمت فعلی این محصول: ۹۰ هزار تومان.\n\n[مشاهدهٔ محصول]({url})", None),
+                (f"[طرح درخت]({url}) ۷۰٬۰۰۰ تومان است.", "unretrieved_product_price"),
+                (f"[طرح درخت]({url}) ۸۰٬۰۰۰ تومان است.", "unretrieved_product_price"),
+                (f"[طرح درخت]({url}) ۹۰ هزار ریال است.", "unretrieved_product_price"),
+                (f"[طرح دیگری]({other}) ۹۰ هزار تومان است.", "missing_evidence_citation:9101"),
+                (f"[طرح درخت]({url})\n\n[طرح دیگری]({other}) ۹۰ هزار تومان است.", "unbound_product_price"),
+                (f"[طرح دیگری]({other}) ۹۰ هزار تومان است.\n\n[طرح درخت]({url})", "unbound_product_price"),
+                (f"[طرح درخت]({url}) و [طرح دیگری]({other}) ۹۰ هزار تومان است.", "unbound_product_price"),
+                (f"[طرح درخت]({url})", "missing_price")]:
+            with self.subTest(failure=failure, answer=answer):
+                result = quality.evaluate_case(case, self.sample(answer=answer, toolCalls=[search, details]))
+                if failure:
+                    self.assertIn(failure, result["failures"])
+                else:
+                    self.assertEqual(result["failures"], [])
+
+    def test_zero_model_calls_is_valid_for_a_deterministic_faq(self):
+        self.assertEqual(quality.evaluate_case(self.case(), self.sample(modelCalls=0))["failures"], [])
+
+    def test_human_grade_is_separate_from_correct_citation(self):
+        cases = json.loads((ROOT / "evals/answer-quality.json").read_text())["cases"]
+        case = next(case for case in cases if case["id"] == "review-faq-license-no-transfer")
+        corpus = {"schemaVersion": 1, "cases": [case]}
+        source = "https://gpante.com/faq-ai/"
+        wrong = self.sample(id=case["id"], answer=f"می‌توانید فایل را به دیگران بدهید. {source}",
+                            toolCalls=[{"name": "Knowledge_Search", "arguments": {"source": "faq"},
+                                "result": {"ok": True, "source": "faq", "results": [{
+                                    "id": "elementor-2d8092a0", "url": source,
+                                    "excerpt": "واگذاری فایل به دیگران مجاز نیست."}]}}],
+                            humanReview={"license-polarity": False, "scope": True})
+        result = quality.evaluate_samples(corpus, [wrong])
+        self.assertEqual(result["passed"], 1)
+        self.assertEqual(result["humanReview"], {"passed": 0, "failed": 1, "pending": 0})
+        self.assertEqual(result["cases"][0]["humanReview"]["failedChecks"], ["license-polarity"])
+        unreviewed = {key: value for key, value in wrong.items() if key != "humanReview"}
+        self.assertEqual(quality.evaluate_samples(corpus, [unreviewed])["humanReview"]["pending"], 1)
+        with self.assertRaises(ValueError):
+            quality.evaluate_samples(corpus, [dict(wrong, humanReview={"license-polarity": "false", "scope": True})])
+        item = wrong["toolCalls"][0]["result"]["results"][0]
+        item["id"] = "elementor-other"
+        self.assertIn("missing_evidence_citation:elementor-2d8092a0", quality.evaluate_case(case, wrong)["failures"])
+
+    def test_cli_review_gate_distinguishes_unreviewed_failed_and_reviewed_samples(self):
+        case = dict(self.case(), reviewChecks={"source-meaning": "معنای منبع حفظ شده است."})
+        corpus = {"schemaVersion": 1, "cases": [case]}
+        with tempfile.TemporaryDirectory() as directory:
+            corpus_path = pathlib.Path(directory) / "corpus.json"
+            samples_path = pathlib.Path(directory) / "samples.json"
+            corpus_path.write_text(json.dumps(corpus))
+            command = [sys.executable, str(ROOT / "scripts/evaluate-answer-quality.py"),
+                       "--corpus", str(corpus_path), "--samples", str(samples_path)]
+            for record, exit_code in [(self.sample(), 1),
+                                      (self.sample(humanReview={"source-meaning": False}), 1),
+                                      (self.sample(humanReview={"source-meaning": True}), 0)]:
+                samples_path.write_text(json.dumps([record]))
+                ordinary = subprocess.run(command, capture_output=True, text=True)
+                reviewed = subprocess.run(command + ["--require-human-review"], capture_output=True, text=True)
+                self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                self.assertEqual(reviewed.returncode, exit_code, reviewed.stderr)
+                self.assertEqual(ordinary.stdout, reviewed.stdout)
 
     def test_constraints_and_explicit_versions_cannot_be_dropped(self):
         case = self.case(toolsAll=["Product_Search"], sourcesAll=[], needsCitation=False,

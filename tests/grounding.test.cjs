@@ -165,6 +165,19 @@ test('checkout FAQ templates do not mask a second public question in the same tu
   }
 });
 
+test('the file licence shortcut does not answer unrelated questions or decide physical-sale permissions', () => {
+  const entry = approvedFaq('elementor-2d8092a0', 'اشتراک‌گذاری فایل خریداری‌شده مجاز نیست.');
+  for (const q of ['مجوز استفاده از فایل چیست؟ یک دورهٔ کورل هم معرفی کن.',
+    'مدت مجوز فایل چقدره و دانلودش کجاست؟', 'مجوز فایل چقدره، از کجا دانلودش کنم؟',
+    'مجوز فایل چقدره و این فایل برای چه دستگاهی مناسبه؟',
+    'طبق مجوز فایل می‌توانم کالایی را که از روی طرح می‌سازم بفروشم؟',
+    'با مجوز این طرح چند بار اجازهٔ دانلود فایل را دارم؟']) {
+    const r = modelRequest(state(q, [facts('faq', [entry])]), 'system');
+    assert(r.body, q);
+    assert.notEqual(r.done, true, q);
+  }
+});
+
 test('current WooCommerce evidence supplies exact product delivery in direct and contextual questions', () => {
   const direct = 'ارسال این محصول بعد از خرید چطور است؟ ' + product.url;
   const followup = 'آیا با پست ارسال می‌کنید؟';

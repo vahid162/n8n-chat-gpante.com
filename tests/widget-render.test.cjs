@@ -13,7 +13,7 @@ test('only explicit public HTTPS site links survive raw and encoded path attacks
     'https://gpante.com/product/a/?token=private', 'https://gpante.com/product/a/#private',
     'https://gpante.com/wp-json/test', 'https://gpante.com/%77p-json/test',
     'https://gpante.com/wp-content/paid.zip', 'https://gpante.com/wp-admin/',
-    'https://gpante.com/wp-login.php', 'https://gpante.com/my-account/downloads/',
+    'https://gpante.com/wp-login.php', 'https://gpante.com/%6dy-account/downloads/',
     'https://gpante.com/download/paid', 'https://gpante.com/wc-api/test',
     'https://gpante.com/product/../wp-json/test', 'https://gpante.com/product/%2e%2e/wp-json/test',
     'https://gpante.com/product/%252e%252e/wp-json/test', 'https://gpante.com/%2577p-json/test',
@@ -68,11 +68,11 @@ test('only the approved designer phone renders a native call beside the contact 
   } finally { delete global.document; }
 });
 
-test('exact public account, cart and checkout landing pages render as links without exposing private destinations', () => {
-  const urls = ['https://gpante.com/my-account/', 'https://gpante.com/cart/', 'https://gpante.com/checkout/'];
+test('only exact account, downloads, cart and checkout landing pages render as account navigation', () => {
+  const urls = ['https://gpante.com/my-account/', 'https://gpante.com/my-account/downloads/', 'https://gpante.com/cart/', 'https://gpante.com/checkout/'];
   for (const url of urls) {
     assert.equal(safeLink(url), true, url);
-    for (const suffix of ['downloads/', 'order-received/123/', '?key=private', '#private']) assert.equal(safeLink(url + suffix), false, url + suffix);
+    for (const suffix of ['download/file/', 'order-received/123/', '?key=private', '#private']) assert.equal(safeLink(url + suffix), false, url + suffix);
     assert.equal(safeLink(url.slice(0, -1)), false, 'only the canonical landing page is allowed');
   }
   global.document = {createTextNode:value=>node('#text',value),createElement:tag=>node(tag)};

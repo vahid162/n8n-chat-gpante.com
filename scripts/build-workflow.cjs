@@ -17,11 +17,11 @@ function gate(name, field, position) {
       operator: { type: 'boolean', operation: 'true', singleValue: true } }], combinator: 'and' }, options: {} }, position);
 }
 function build() {
-  const chat = library('src/chat.cjs');
+  const chat = library('src/support-intents.cjs') + '\n' + library('src/chat.cjs').replace(/^const \{ supportIntent, supportFaqReply, supportFaqFallback \} = require\('\.\/support-intents\.cjs'\);$/m, '');
   const catalog = library('src/catalog.cjs');
   const diagnostics = library('src/diagnostics.cjs');
-  const revision = { workflowVersion: '1.12.1', sourceRevision: createHash('sha256')
-    .update(['src/chat.cjs', 'src/catalog.cjs', 'src/diagnostics.cjs', 'src/system-message.txt', 'scripts/build-workflow.cjs'].map(read).join('\n')).digest('hex') };
+  const revision = { workflowVersion: '1.13.0', sourceRevision: createHash('sha256')
+    .update(['src/chat.cjs', 'src/support-intents.cjs', 'src/catalog.cjs', 'src/diagnostics.cjs', 'src/system-message.txt', 'scripts/build-workflow.cjs'].map(read).join('\n')).digest('hex') };
   const code = (name, source) => node(name, 'n8n-nodes-base.code', 2, { jsCode: source }, [0, 0]);
   const pg = (name, query, replacement) => node(name, 'n8n-nodes-base.postgres', 2.6,
     { operation: 'executeQuery', query, options: { queryReplacement: replacement, connectionTimeout: 10 } }, [0, 0], { onError: 'continueRegularOutput' });
@@ -39,7 +39,7 @@ function build() {
     pg('Finish Request', 'SELECT gpante_chat.finish_v5($1::text,$2::text,$3::text,$4::text,$5::jsonb,$6::boolean) AS result', '={{ [$json.requestId,$json.success ? $json.output : null,$json.success ? "success" : "error",$json.response?.error?.code || null,JSON.stringify($json.diagnostics || []),Boolean($json.success && $json.fallbackReason)] }}'),
     code('Apply Persistence', chat + "\nconst state=$('Finalize Request').first().json; return [{json: state.success && $input.first().json.result?.saved !== true ? failure('persistence_unavailable') : state}];"),
     node('Return Chat Reply', 'n8n-nodes-base.respondToWebhook', 1.5, { respondWith: 'json', responseBody: '={{ $json.response }}', options: { responseCode: '={{ $json.status || 503 }}', responseHeaders: { entries: [{ name: 'Cache-Control', value: 'no-store, private' }, { name: 'Retry-After', value: '={{ String($json.retryAfter || 0) }}' }] } } }, [0, 0]),
-    node('Release Notes', 'n8n-nodes-base.stickyNote', 1, { content: '## gpante.com — AI Support\nنسخهٔ ۱٫۱۲٫۱ — پیش‌نویس احراز هویت‌شده\n\nمحاسبه و گزارش هزینه در ماه تقویمی UTC، بدون سقف ماهانه پس از migration 010.\nرزرو حسابداری هر فراخوانی: ۰٫۳۲ دلار؛ تسویه بر اساس usage.\nحداکثر ۴ تماس مدل، ۳ ابزار ترتیبی و ۲ گفتگوی هم‌زمان.\nآرشیو مدیریتی مستقل ۳۰روزه؛ سیاست تاریخچه ۳، ۷، ۱۵ یا ۳۰ روز. حذف کاربر فقط دسترسی/زمینه را می‌بندد.\nپیگیری ارسال و قیمت به همان محصول متصل می‌ماند. پرسش روشن مجوز فایل مستقیماً از FAQ رسمی پاسخ می‌گیرد.', height: 330, width: 540 }, [0, 400])
+    node('Release Notes', 'n8n-nodes-base.stickyNote', 1, { content: '## gpante.com — AI Support\nنسخهٔ ۱٫۱۳٫۰ — پیش‌نویس احراز هویت‌شده\n\nمحاسبه و گزارش هزینه در ماه تقویمی UTC، بدون سقف ماهانه پس از migration 010.\nرزرو حسابداری هر فراخوانی: ۰٫۳۲ دلار؛ تسویه بر اساس usage.\nحداکثر ۴ تماس مدل، ۳ ابزار ترتیبی و ۲ گفتگوی هم‌زمان.\nآرشیو مدیریتی مستقل ۳۰روزه؛ سیاست تاریخچه ۳، ۷، ۱۵ یا ۳۰ روز. حذف کاربر فقط دسترسی/زمینه را می‌بندد.\nمسیرهای مستقیم FAQ، خدمات عمده، دانلود دوباره و جست‌وجوی شکل یا طرح رایگان.', height: 330, width: 540 }, [0, 400])
   ];
   const connections = {};
   const link = (from, to, branch = 0) => {
@@ -92,15 +92,21 @@ function build() {
   }
   nodes.push(
     code('Plan Approved FAQ', catalog + '\n' + chat + `\nconst state=$input.first().json; const topic=policyFaqSelection(state);
-if (!topic || privateOrderReply(state)) return [{json:state}];
-const args=JSON.stringify({source:'faq',search:topic.query});
-const pendingTool={id:'approved_faq',type:'function',function:{name:'Knowledge_Search',arguments:args}};
-return [{json:{...state,faqPrefetch:true,toolCount:1,pendingTool,toolRequest:prepare('knowledge',args)}}];`),
+const catalogPlan=topic || commercialIntent(state) || privateOrderReply(state) ? null : directCatalogPlan(state.chatInput);
+if (!topic && !catalogPlan) return [{json:state}];
+const args=JSON.stringify(topic ? {source:'faq',search:topic.query} : {search:catalogPlan.search});
+const pendingTool={id:topic?'approved_faq':'direct_catalog',type:'function',function:{name:topic?'Knowledge_Search':'Product_Search',arguments:args}};
+try { return [{json:{...state,catalogPlan,faqPrefetch:true,toolCount:1,pendingTool,toolRequest:prepare(topic?'knowledge':'search',args)}}]; }
+catch { return [{json:state}]; }`),
     gate('Read FAQ Without Model', 'faqPrefetch', [0, 0]),
     http('Read Public Source FAQ', { method: 'GET', url: '={{ $json.toolRequest.url }}', sendQuery: true, specifyQuery: 'json', jsonQuery: '={{ JSON.stringify($json.toolRequest.qs) }}' }, 10000),
     code('Finish Approved FAQ', catalog + '\n' + chat + '\n' + diagnostics + `\nconst state={...$('Plan Approved FAQ').first().json};
 const facts=shape(state.toolRequest.context,$input.first().json); delete state.toolRequest;
 const next=appendDiagnostic(toolResult(state,facts),toolDiagnostic(state,facts));
+if (state.catalogPlan) {
+  const {output,fallbackReason}=directCatalogReply(state.catalogPlan,facts);
+  return [{json:completeReply(fallbackReason?{...next,fallbackReason}:next,output)}];
+}
 const output=verifiedFaqReply(next);
 if (output) return [{json:completeReply(next,output)}];
 const reason=facts.ok?'source_unavailable':'source_read_failed';
@@ -113,7 +119,7 @@ return [{json:completeReply({...next,fallbackReason:reason},groundingFallback(ne
     n.position = [position[0] + 220, position[1] + 140];
   });
   return { name: 'gpante.com — AI Support — Main', active: false,
-    description: 'نسخهٔ ۱٫۱۲٫۱: حفظ زمینهٔ محصول در پیگیری ارسال و قیمت، و پاسخ مستقیم از FAQ رسمی مجوز فایل.',
+    description: 'نسخهٔ ۱٫۱۳٫۰: پاسخ مستقیم دربارهٔ خدمات عمده، خرید و دریافت فایل، جست‌وجوی شکل و طرح رایگان، و حفظ زمینهٔ دوره.',
     nodes, connections, settings: { executionOrder: 'v1', timezone: 'Asia/Tehran', executionTimeout: 150,
       saveDataSuccessExecution: 'none', saveDataErrorExecution: 'none', saveManualExecutions: false, callerPolicy: 'workflowsFromSameOwner' } };
 }

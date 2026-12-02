@@ -1,6 +1,7 @@
 // Kept import-free so the same source can run in an n8n Code node.
 const ATTRIBUTE_TAXONOMY = { format: 'pa_file-format', thickness: 'pa_thickness', material: 'pa_materials-required' };
 const MAX_TOOL_OUTPUT = 16000;
+const PUBLIC_DOWNLOADS_URL = 'https://gpante.com/my-account/downloads/';
 function normalize(value) {
   if (typeof value !== 'string') throw new Error('Expected text.');
   return value.normalize('NFKC')
@@ -208,6 +209,54 @@ function categoryIds(item, context) {
   return ids;
 }
 
+const PRODUCT_SHAPES = {
+  triangle: ['مثلث', 'مثلثی', 'سه گوش', 'سه ضلعی', 'triangle', 'triangular'],
+  round: ['گرد', 'دایره', 'دایره ای', 'گردشکل', 'round', 'circle', 'circular'],
+  square: ['مربع', 'مربعی', 'square'],
+  rectangle: ['مستطیل', 'مستطیلی', 'rectangle', 'rectangular'],
+  pentagon: ['پنج ضلعی', 'پنج گوش', 'pentagon', 'pentagonal'],
+  hexagon: ['شش ضلعی', 'شش گوش', 'hexagon', 'hexagonal'],
+  octagon: ['هشت ضلعی', 'هشت گوش', 'octagon', 'octagonal'],
+  oval: ['بیضی', 'بیضی شکل', 'oval', 'elliptical'],
+  heart: ['قلب', 'قلبی', 'قلب شکل', 'قلبی شکل', 'heart', 'heart shaped'],
+};
+const SHAPE_WORDS = Object.values(PRODUCT_SHAPES).flat().sort((a, b) => b.length - a.length).join('|');
+
+function canonicalProductShape(value) {
+  const key = normalize(value).replace(/-/g, ' ');
+  return Object.keys(PRODUCT_SHAPES).find(name => PRODUCT_SHAPES[name].includes(key));
+}
+
+function verifiedProductShapes(name, summary, attributes) {
+  const evidence = new Set();
+  for (const attribute of attributes) {
+    if (!/^(?:pa_shape|pa_product-shape|pa_box-shape)$/.test(attribute.taxonomy)
+      && !/^(?:شکل|فرم|شکل محصول|فرم محصول|هندسه|شکل باکس|شکل جعبه)$/.test(normalize(attribute.name))) continue;
+    for (const term of attribute.terms) {
+      const shape = canonicalProductShape(term.name);
+      // An unknown or mixed term cannot establish a definite shape for the product.
+      if (!shape) return [];
+      evidence.add(shape);
+    }
+  }
+
+  const product = '(?:باکس|جعبه|سینی|ظرف|استند|قاب|ساعت|آینه|تابلو)(?: (?:هدیه|کادویی|آجیل|خشکبار))?';
+  const evidencePatterns = [
+    [name, `${product} (?:به شکل |به فرم )?`],
+    [summary, `(?:شکل|فرم|هندسه)(?: ${product}| محصول)? *[:：] *`],
+    [summary, `${product} (?:دارای |با )?(?:کف|قاعده|بدنه) (?:ی )?`],
+  ];
+  for (const [value, prefix] of evidencePatterns) {
+    const text = normalize(value);
+    const boundary = '(?=$|[\\s،؛,.!؟:؛()])';
+    const conflict = new RegExp(`(?:${SHAPE_WORDS})${boundary} (?:نیست|نبود|ندارد|نمی ?باشد|(?:یا|و) (?:${SHAPE_WORDS})${boundary})`, 'u');
+    if (conflict.test(text)) return [];
+    const mentions = new RegExp(`(?:^|[\\s،؛,.!؟:؛()])${prefix}(${SHAPE_WORDS})${boundary}(?! (?:لبه|درب|سوراخ|دستگیره|تزئین))`, 'gu');
+    for (const match of text.matchAll(mentions)) evidence.add(canonicalProductShape(match[1]));
+  }
+  return evidence.size === 1 ? [...evidence] : [];
+}
+
 function publicProduct(item, context) {
   if (!plainObject(item) || !Number.isSafeInteger(item.id) || item.id < 1
     || typeof item.name !== 'string' || !item.name.trim() || !safeLink(item.permalink, 'product')
@@ -244,7 +293,9 @@ function publicProduct(item, context) {
   if (item.images !== undefined && !Array.isArray(item.images)) throw new Error('Invalid images.');
   const images = (item.images || []).filter((entry) => plainObject(entry) && safeLink(entry.src, 'image')).slice(0, 3)
     .map((entry) => ({ url: safeLink(entry.src, 'image'), alt: publicText(entry.alt || '', 160).text }));
+  const title = publicText(item.name, 240);
   const summary = publicText(item.short_description || '', 800);
+  const verifiedShapes = verifiedProductShapes(title.truncated ? '' : title.text, summary.truncated ? '' : summary.text, attributes);
   const publishedAt = typeof item.published_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(item.published_at)
     && Number.isFinite(Date.parse(item.published_at)) && new Date(item.published_at).toISOString().replace('.000Z', 'Z') === item.published_at ? item.published_at : null;
   let price = publicPrice(item.prices), priceRange = null;
@@ -262,8 +313,9 @@ function publicProduct(item, context) {
     } else price = null;
   }
   const verifiedDelivery = item.type !== 'variable' || priceRange !== null;
-  return { id: item.id, name: publicText(item.name, 240).text, url: safeLink(item.permalink, 'product'),
+  return { id: item.id, name: title.text, url: safeLink(item.permalink, 'product'),
     type: item.type, summary: summary.text, truncated: summary.truncated, price, ...(priceRange ? { priceRange } : {}), attributes, images,
+    ...(verifiedShapes.length ? { verifiedShapes } : {}),
     categoryIds: categoryIds(item, context), publishedAt,
     virtual: verifiedDelivery && typeof item.is_virtual === 'boolean' ? item.is_virtual : null,
     downloadable: verifiedDelivery && typeof item.is_downloadable === 'boolean' ? item.is_downloadable : null,
@@ -282,9 +334,14 @@ function publicFAQ(item) {
   const excerpt = publicText(item.content.rendered, 2400);
   if (!title.text || !excerpt.text) throw new Error('Empty FAQ.');
   const links = item.links.map(link => {
-    if (!plainObject(link) || typeof link.title !== 'string' || typeof link.url !== 'string' || link.url.length > 512
-      || !(link.url === 'https://t.me/gpante_designer' || safeLink(link.url, 'page') || safeLink(link.url, 'faq'))
-      || /^https:\/\/gpante\.com\/(?:my-account|checkout|cart|download|downloads|wc-api|wp-includes|wp-signup\.php|xmlrpc\.php)(?:\/|$)/i.test(link.url)) throw new Error('Invalid FAQ reference.');
+    if (!plainObject(link) || typeof link.title !== 'string' || typeof link.url !== 'string' || link.url.length > 512) throw new Error('Invalid FAQ reference.');
+    if (link.url !== PUBLIC_DOWNLOADS_URL) {
+      const allowed = link.url === 'https://t.me/gpante_designer' || safeLink(link.url, 'page') || safeLink(link.url, 'faq');
+      const protectedPath = /^https:\/\/gpante\.com\/(?:my-account|checkout|cart|download|downloads|wc-api|wp-includes|wp-signup\.php|xmlrpc\.php)(?:\/|$)/i;
+      if (!allowed) throw new Error('Invalid FAQ reference.');
+      const decoded = decodeURIComponent(link.url);
+      if (decoded.includes('%') || protectedPath.test(decoded)) throw new Error('Invalid FAQ reference.');
+    }
     return { title: publicText(link.title, 100).text || 'مشاهدهٔ صفحه', url: link.url };
   });
   return { id: item.id, pageId: 51415, kind: 'faq', title: title.text, url: item.link, excerpt: excerpt.text,

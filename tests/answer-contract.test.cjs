@@ -123,10 +123,11 @@ test('unbound free-price claims cannot bypass validation while free-source limit
   assert.equal(groundingError(state('آموزش رایگان طراحی', [evidence('site', [])]), 'آموزش رایگان مرتبطی پیدا نکردم.'), null);
 });
 
-test('conditional free-download procedure stays usable with separate FAQ and contact links', () => {
+test('conditional free-download procedure keeps the official FAQ and avoids automatic support handoff', () => {
   const faq = { id: 'delivery', kind: 'faq', url: 'https://gpante.com/faq-ai/#delivery' };
   const s = state('چطور طرح رایگان را دانلود کنم؟', [evidence('faq', [faq])]);
-  const links = '\n\n[راهنمای دریافت فایل](' + faq.url + ')\n\n[تماس](https://gpante.com/contact-us/)';
+  const links = '\n\n[راهنمای دریافت فایل](' + faq.url + ')';
+  assert.equal(groundingError(s, 'اگر فایل رایگان است، جزئیات سفارش را ببینید.' + links + '\n[تماس](https://gpante.com/contact-us/)'), 'free_file_handoff');
   for (const procedure of ['برای طرحی که در صفحه محصول رایگان معرفی شده، پس از تکمیل سفارش بخش دریافت فایل را بررسی کنید.',
     'اگر فایل رایگان باشد، پس از تکمیل سفارش جزئیات سفارش را بررسی کنید.',
     'اگر همان فایل در صفحهٔ محصول رایگان معرفی شده است، مراحل ثبت سفارش را ادامه دهید.',

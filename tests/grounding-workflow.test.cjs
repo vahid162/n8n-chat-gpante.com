@@ -8,6 +8,7 @@ function run(question, replies, source, options = {}) {
   const w = build();
   const outputs = new Map();
   const visited = [], modelRequests = [];
+  let pageItems;
   let name = 'Validate Trusted Input', data = { body: { action: 'sendMessage', policyVersion: 2,
     sessionId: 'a'.repeat(64), clientId: 'b'.repeat(64), chatInput: question } }, calls = 0;
   while (name !== 'Return Chat Reply') {
@@ -17,7 +18,10 @@ function run(question, replies, source, options = {}) {
     let branch = 0;
     if (node.type === 'n8n-nodes-base.code') {
       const lookup = key => ({ first: () => ({ json: outputs.get(key) }), itemMatching: () => ({ json: outputs.get(key) }) });
-      data = new Function('$input', '$', node.parameters.jsCode)({ first: () => ({ json: data }) }, lookup)[0].json;
+      data = new Function('$input', '$', node.parameters.jsCode)({
+        first: () => ({ json: data }), all: () => pageItems || [{ json: data }]
+      }, lookup)[0].json;
+      pageItems = undefined;
     } else if (node.type === 'n8n-nodes-base.if') {
       const field = node.parameters.conditions.conditions[0].leftValue.match(/\$json\.(\w+)/)[1];
       branch = data[field] === true ? 0 : 1;
@@ -30,7 +34,25 @@ function run(question, replies, source, options = {}) {
       const message = replies[calls++];
       data = { statusCode: 200, body: { usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
         choices: [{ finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] } };
-    } else if (name.startsWith('Read Public Source')) data = typeof source === 'function' ? source(data.toolRequest) : source;
+    } else if (name.startsWith('Read Public Source')) {
+      const request = data.toolRequest;
+      const response = tool => typeof source === 'function' ? source(tool) : source;
+      const paging = node.parameters.options.pagination?.pagination;
+      if (paging) {
+        assert(paging.limitPagesFetched, 'HTTP paging requires an explicit bound');
+        const [parameter] = paging.parameters.parameters;
+        const value = new Function('$pageCount', `return (${parameter.value.slice(3, -2)})`);
+        const complete = new Function('$json', '$response', '$pageCount',
+          `return (${paging.completeExpression.slice(3, -2)})`);
+        pageItems = [];
+        for (let index = 0; index < paging.maxRequests; index++) {
+          const json = response({ ...request, qs: { ...request.qs, [parameter.name]: value(index) } });
+          pageItems.push({ json });
+          if (!json || complete(data, json, index + 1)) break;
+        }
+        data = pageItems[0].json;
+      } else data = response(request);
+    }
     else assert.fail('Unexpected graph node: ' + name);
     outputs.set(name, data);
     name = w.connections[name].main[branch][0].node;
@@ -39,7 +61,151 @@ function run(question, replies, source, options = {}) {
 }
 const call = (name, args) => ({ tool_calls: [{ id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 const http = body => ({ statusCode: 200, headers: { 'x-wp-total': '1', 'x-wp-totalpages': '1' }, body });
+const catalogPage = (body, total) => ({ statusCode: 200, headers: {
+  'x-wp-total': String(total), 'x-wp-totalpages': String(Math.ceil(total / 5))
+}, body });
 const emailQuestion = 'چرا ایمیل در تسویه حساب پرسیده می‌شود؟';
+
+const feedbackProduct = (name, price, suffix, extra = {}) => ({ id: 55, name, permalink: `https://gpante.com/product/${suffix}/`, status: 'publish',
+  type: 'simple', catalog_visibility: 'visible', is_password_protected: false, is_virtual: true, is_downloadable: true, is_in_stock: true,
+  prices: { price: String(price), currency_code: 'IRT', currency_minor_unit: 0 }, ...extra });
+const feedbackFaq = (id, title, rendered) => ({ id, page_id: 51415, status: 'publish', is_password_protected: false,
+  link: 'https://gpante.com/faq-ai/' + (id.startsWith('faq-') ? '#' + id : ''), title: { rendered: title },
+  content: { rendered, protected: false, truncated: false }, links: [] });
+
+test('feedback applies the short-search assumption to a different term and identifies a downloadable design', () => {
+  const item = feedbackProduct('فایل طرح چراغ', 12000, 'lamp-example');
+  const next = run('چراغ', [call('Product_Search', { search: 'چراغ' }),
+    { content: `فایل طراحی قابل دانلود. [طرح](${item.permalink})` }], http([item]));
+  assert.match(next.data.response.output, /^اگر منظورتان.*چراغ/);
+  assert.match(next.data.response.output, /فایل طراحی قابل دانلود/);
+  assert.match(next.data.response.output, /کاربرد یا نام دقیق/);
+});
+
+test('feedback separates shared wholesale service, subscription and ordering from catalogue searches', () => {
+  const subscription = feedbackFaq('elementor-subscription', 'آیا برای دانلود فایل‌های طراحی اشتراک دارید؟', 'فعلاً اشتراک دانلود نداریم. می‌توانید هر طرح را جداگانه بخرید و بعد از خرید دریافت کنید.');
+  const result = run('سلام میشه تو سایت اشتراک بخرم؟', [], http([subscription]));
+  assert.match(result.data.response.output, /اشتراک دانلود نداریم.*جداگانه/);
+  assert.equal(result.calls, 0);
+  assert.match(run('سفارش تکی دارید؟', [], null).data.response.output, /خرید یک فایل طرحه یا سفارش ساخت/);
+  const singleHistory = [{ role: 'user', content: 'سفارش تکی دارید؟' }, { role: 'assistant', content: 'منظورتون خرید یک فایل طرحه یا سفارش ساخت محصول؟' }];
+  assert.match(run('خرید فایل طرح', [], http([subscription]), { messages: singleHistory }).data.response.output, /جداگانه.*دانلود/);
+  assert.match(run('برای من ۱۰۰ قطعه رو حکاکی کنید', [], null).data.response.output, /۱۰۰ عدد یا کمتر/);
+  assert.match(run('برای ما ۱۰۱ قطعه رو حکاکی کنید', [], null).data.response.output, /تماس با پشتیبانی/);
+  assert.match(run('فوم ۳ سانتی رو با چه دقتی برش می‌زنید؟', [], null).data.response.output, /دقت|تلرانس|اختلاف اندازه/);
+  const checkout = feedbackFaq('faq-order-process', 'روش ثبت سفارش', 'طرح را در سایت انتخاب کنید و سفارش را ثبت کنید.');
+  const opening = run('فعال هستید و ثبت سفارش انجام می‌دید؟ آخرین پست اینستاگرامتون خیلی قدیمیه', [], http([checkout]));
+  assert.match(opening.data.response.output, /^بله، فروشگاه فعاله/);
+  assert.match(opening.data.response.output, /#faq-order-process/);
+});
+
+test('feedback preserves download of a prior purchase through a product-name follow-up', () => {
+  const download = feedbackFaq('faq-order-download', 'چطور فایل خریداری‌شده را دانلود کنم؟', 'جزئیات همان سفارش و بخش دانلودهای حساب کاربری را ببینید.');
+  const question = 'قبلاً یه طرح خریدم الان فایلشو پیدا نمی‌کنم؛ از سایت چطور بگیرم؟';
+  const first = run(question, [], http([download]));
+  assert.match(first.data.response.output, /^با ایمیل یا شماره موبایل/);
+  assert.match(first.data.response.output, /\/my-account\/downloads\//);
+  const messages = [{ role: 'user', content: question }, { role: 'assistant', content: first.data.response.output }];
+  const followup = run('باکس خشکبار ترمه', [], http([download]), { messages });
+  assert.equal(followup.data.response.output, first.data.response.output);
+  assert.equal(followup.calls, 0);
+});
+
+test('feedback checks current exact catalogue price and handles paid-only, miss and free-download follow-up', () => {
+  const item = feedbackProduct('پک رایگان وکتور نمونه‌شاپ', 0, 'vector-example');
+  const question = 'سلام طرح رایگان نمونه‌شاپ را میخوام دانلود کنم نمیشه؟!';
+  const free = run(question, [], req => {
+    assert.equal(req.qs.search, 'نمونه شاپ');
+    return http([{ ...item, name: 'پک رایگان وکتور نمونه شاپ' }]);
+  });
+  assert.match(free.data.response.output, /رایگان است/);
+  assert(free.data.response.output.includes(item.permalink));
+  const named = run('یک فایل رایگان نمونه‌شاپ سفارش بدم؟', [], http([{ ...item, name: 'وکتور نمونه شاپ' }]));
+  assert(named.data.response.output.includes(item.permalink));
+  const paid = run(question, [], http([{ ...item, name: 'وکتور نمونه شاپ', prices: { ...item.prices, price: '75000' } }]));
+  assert.match(paid.data.response.output, /نسخهٔ رایگان پیدا نشد.*نسخهٔ پولی/);
+  assert(paid.data.response.output.includes(item.permalink));
+  const noMatch = run(question, [], { statusCode: 200, headers: { 'x-wp-total': '0', 'x-wp-totalpages': '0' }, body: [] });
+  assert.match(noMatch.data.response.output, /نشانی صفحه/);
+  const followup = run('لینکش خطا می‌ده', [], null, { messages: [{ role: 'user', content: question }, { role: 'assistant', content: free.data.response.output }] });
+  assert.match(followup.data.response.output, /متن خطا/);
+  for (const result of [free, paid, noMatch, followup]) assert.doesNotMatch(result.data.response.output, /پشتیبانی|tel:|نتوانستم پاسخ قابل‌استنادی/);
+});
+
+test('feedback only offers a box with a confirmed matching shape and safely handles a public download error', () => {
+  const wrong = feedbackProduct('جعبه نمونهٔ فندق', 12000, 'wrong-shape');
+  const rejected = run('باکس مثلث شکل میخوام', [], http([wrong]));
+  assert.doesNotMatch(rejected.data.response.output, /wrong-shape/);
+  assert.match(rejected.data.response.output, /ابعاد.*عکس/);
+  const correct = feedbackProduct('جعبه مثلثی نمونه', 12000, 'verified-shape');
+  const result = run('یه جعبه مثلثی می‌خوام', [], http([correct]));
+  assert(result.data.response.output.includes(correct.permalink));
+  const error = run('صفحه دانلود فایل فعال ساز چرا ارور میده', [], null);
+  assert.match(error.data.response.output, /نشانی عمومی.*متن خطا/);
+  assert.doesNotMatch(error.data.response.output, /جزئیات سفارش/);
+});
+
+test('direct shape search checks later pages before suggesting custom design', () => {
+  const unrelated = Array.from({ length: 5 }, (_, i) =>
+    feedbackProduct('باکس فندقی', 123, `hazelnut-${i}`, { id: i + 1 }));
+  const triangle = feedbackProduct('جعبه مثلثی نمونه', 12000, 'page-two-triangle');
+  const pages = [];
+  const result = run('باکس مثلث شکل میخوام', [], request => {
+    pages.push(request.qs.page);
+    return catalogPage(request.qs.page === 1 ? unrelated : [triangle], 6);
+  });
+  assert.deepEqual(pages, [1, 2]);
+  assert.match(result.data.response.output, /page-two-triangle/);
+  assert.doesNotMatch(result.data.response.output, /hazelnut|تماس با طراح/);
+  assert.equal(result.data.diagnostics.filter(event => event.event === 'source').length, 2);
+  assert.equal(result.data.diagnostics.find(event => event.event === 'execution').toolCalls, 2);
+  assert.equal(result.calls, 0);
+
+  const missing = run('باکس مثلث شکل میخوام', [], request =>
+    catalogPage(request.qs.page === 1 ? unrelated : [{ ...unrelated[0], id: 8 }], 6));
+  assert.match(missing.data.response.output, /تماس با طراح/);
+  assert.equal(missing.data.fallbackReason, 'shape_unverified');
+});
+
+test('direct shape search reports bounded or failed coverage without a premature designer referral', () => {
+  const pages = [];
+  const rows = page => Array.from({ length: 5 }, (_, i) =>
+    feedbackProduct('باکس فندقی', 123, `hazelnut-${page}-${i}`, { id: page * 5 + i }));
+  const bounded = run('باکس مثلث شکل میخوام', [], request => {
+    pages.push(request.qs.page);
+    return catalogPage(rows(request.qs.page), 16);
+  });
+  assert.deepEqual(pages, [1, 2, 3]);
+  assert.match(bounded.data.response.output, /همهٔ نتیجه‌های جست‌وجو در این نوبت بررسی نشد/);
+  assert.equal(bounded.data.fallbackReason, 'incomplete_source');
+  assert.equal(bounded.data.diagnostics.find(event => event.event === 'execution').toolCalls, 3);
+
+  const interrupted = run('باکس مثلث شکل میخوام', [], request =>
+    request.qs.page === 1 ? catalogPage(rows(1), 16) : { statusCode: 503, body: {}, headers: {} });
+  assert.match(interrupted.data.response.output, /خواندن کاتالوگ در این نوبت کامل نشد/);
+  assert.equal(interrupted.data.fallbackReason, 'source_read_failed');
+  assert.equal(interrupted.data.diagnostics.find(event => event.event === 'execution').toolCalls, 2);
+  for (const result of [bounded, interrupted]) {
+    assert.doesNotMatch(result.data.response.output, /تماس با طراح|tel:/);
+    assert.equal(result.calls, 0);
+  }
+});
+
+test('direct free search checks later pages and qualifies paid evidence when coverage is incomplete', () => {
+  const question = 'طرح رایگان نمونه‌شاپ می‌خوام دانلود کنم';
+  const paid = Array.from({ length: 5 }, (_, i) =>
+    feedbackProduct('وکتور نمونه شاپ', 123, `paid-vector-${i}`, { id: i + 1 }));
+  const free = feedbackProduct('وکتور نمونه شاپ', 0, 'page-two-free');
+  const result = run(question, [], request => catalogPage(request.qs.page === 1 ? paid : [free], 6));
+  assert.match(result.data.response.output, /رایگان است/);
+  assert.match(result.data.response.output, /page-two-free/);
+  assert.doesNotMatch(result.data.response.output, /پولی/);
+
+  const partial = run(question, [], request => catalogPage(paid.map(item => ({ ...item, id: item.id + request.qs.page * 10 })), 16));
+  assert.match(partial.data.response.output, /همهٔ نتیجه‌های جست‌وجو.*نسخهٔ پولی/);
+  assert.doesNotMatch(partial.data.response.output, /نسخهٔ رایگان پیدا نشد/);
+  assert.equal(partial.calls, 0);
+});
 
 test('generated graph settles and repairs an unsupported final before reading FAQ and persisting once', () => {
   const url = 'https://gpante.com/faq-ai/#faq-email';
@@ -53,7 +219,7 @@ test('generated graph settles and repairs an unsupported final before reading FA
   assert.equal(result.visited.filter(n => n.startsWith('Settle Model')).length, 3);
   assert.equal(result.visited.filter(n => n === 'Finish Request').length, 1);
   const execution = result.data.diagnostics.find(event => event.event === 'execution');
-  assert.equal(execution.workflowVersion, '1.12.1');
+  assert.equal(execution.workflowVersion, '1.13.0');
   assert.match(execution.sourceRevision, /^[a-f0-9]{64}$/);
   assert.equal(execution.modelRounds, 3);
   assert.equal(execution.toolCalls, 1);
@@ -158,7 +324,7 @@ test('generated graph limits repeated missing citations without guessing at matc
   assert.equal(result.calls, 3);
   assert.equal(result.data.fallbackReason, 'reference_required');
   assert.equal(result.data.success, true);
-  assert.match(result.data.response.output, /نتوانستم پاسخ قابل‌استنادی/);
+  assert.match(result.data.response.output, /اگر نام یا کاربرد طرح/);
   assert.match(result.data.response.output, /https:\/\/gpante\.com\//);
   assert.doesNotMatch(result.data.response.output, /product\/box|رایگان|پیدا نکردم/);
 });

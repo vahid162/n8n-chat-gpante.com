@@ -20,7 +20,7 @@ if (is_wp_error($post) || $post !== 51415) throw new RuntimeException('FAQ fixtu
 $items = faq_item('faq-cdr', 'فرمت CDR چیست؟', '<p>فایل CorelDRAW یا کورل است.</p>')
     . faq_item('faq-slot', 'چرا زبانه داخل شیار جا نمی‌رود؟', '<p>ضخامت واقعی ورق و اندازه شیار را بررسی کنید.</p><p>نمونه اتصال را آزمایش کنید.</p>')
     . faq_item('faq-design', 'طراحی اختصاصی را چطور سفارش بدهم؟', '<p>با پشتیبانی هماهنگ کنید.</p><a href="https://gpante.com/contact-us/">تماس</a><a href="https://t.me/gpante_designer">تلگرام طراحی</a><a href="https://evil.example/">خارجی نامعتبر</a><a href="https://gpante.com/wp-content/private.zip">فایل خصوصی</a><script>PRIVATE_SCRIPT</script><iframe>PRIVATE_EMBED</iframe>')
-    . faq_item('faq-a', 'راهنمای نمونه الف', 'پاسخ عمومی الف')
+    . faq_item('faq-a', 'راهنمای نمونه الف', 'پاسخ عمومی الف <a href="https://gpante.com/my-account/downloads/">دانلودهای حساب</a><a href="https://gpante.com/my-account/downloads/?key=private">لینک خصوصی</a>')
     . faq_item('faq-b', 'راهنمای نمونه ب', 'پاسخ عمومی ب')
     . '<details data-id="new-native-17" data-element_type="e-accordion-item"><summary>پرسش تازه المنتور</summary><div data-element_type="e-accordion-item-content">پاسخ تازه بدون ثبت دستی شناسه</div></details>'
     . faq_item('faq-long', 'پاسخ طولانی نمونه', str_repeat('محتوا ', 600) . 'واژهپایانی');
@@ -41,6 +41,7 @@ try {
     faq_check(str_contains($by['faq-slot']['content']['rendered'], 'کنید. نمونه'), 'block boundaries remain readable');
     faq_check(!str_contains($by['faq-design']['content']['rendered'], 'PRIVATE_') && count($by['faq-design']['links']) === 2, 'script/embed content and unapproved reference destinations are excluded');
     faq_check($by['faq-design']['links'][1]['url'] === 'https://t.me/gpante_designer', 'verified design support link is retained as a reference');
+    faq_check(array_column($by['faq-a']['links'], 'url') === ['https://gpante.com/my-account/downloads/'], 'FAQ retains the sign-in landing page and drops private download parameters');
     faq_check($by['elementor-new-native-17']['link'] === 'https://gpante.com/faq-ai/', 'new native Elementor questions remain readable without a friendly-anchor mapping');
     faq_check($by['faq-long']['content']['truncated'] === true, 'long individual answers have an explicit truncation flag');
     $partial = substr($html, 0, strrpos($html, '</details>') + strlen('</details>'));
@@ -122,7 +123,9 @@ try {
         wp_update_post(['ID'=>51415]+$change);
         faq_check(is_wp_error(faq_read([])) && count($urls) === $count, 'private or password-protected FAQ is rejected before fetching');
     }
-    foreach (['https://t.me/gpante_designer?x=1','https://t.me/gpante_designer.evil','https://gpante.com/faq-ai/#faq-x%0a','https://gpante.com/wp-admin/','https://gpante.com/file.zip',null] as $bad) faq_check(!gpante_support_faq_link($bad), 'unsafe FAQ reference is rejected');
+    faq_check(gpante_support_faq_link('https://gpante.com/my-account/downloads/'), 'FAQ retains the exact sign-in downloads landing page');
+    foreach (['https://t.me/gpante_designer?x=1','https://t.me/gpante_designer.evil','https://gpante.com/faq-ai/#faq-x%0a','https://gpante.com/wp-admin/','https://gpante.com/file.zip',
+        'https://gpante.com/my-account/downloads', 'https://gpante.com/%6dy-account/downloads/', 'https://gpante.com/my-account/downloads/?key=private', 'https://gpante.com/my-account/downloads/file/', null] as $bad) faq_check(!gpante_support_faq_link($bad), 'unsafe FAQ reference is rejected');
     echo "Native FAQ source integration passed.\n";
 } finally {
     remove_filter('pre_http_request', $http, 10);

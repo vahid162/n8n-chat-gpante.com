@@ -81,17 +81,23 @@ test('generic order instructions do not add the custom designer contact and FAQ 
 });
 
 test('practical design purchase and download guidance requires current FAQ evidence', () => {
-  const questions = ['بعد از خرید فایل از کجا دانلود کنم؟', 'فایل خریدم از کجا دانلودش کنم؟',
-    'فایل خریداری‌شده را از کجا دانلود کنم؟', 'می‌خوام فایل خریدم رو دانلود کنم، چطور؟',
-    'دوره کورل خریدم؛ فایل را از کجا دانلود کنم؟',
+  const purchased = ['بعد از خرید فایل از کجا دانلود کنم؟', 'فایل خریدم از کجا دانلودش کنم؟',
+    'فایل خریداری‌شده را از کجا دانلود کنم؟', 'می‌خوام فایل خریدم رو دانلود کنم، چطور؟'];
+  const questions = ['دوره کورل خریدم؛ فایل را از کجا دانلود کنم؟',
     'خرید فایل CDR شامل ماکت آماده است؟', 'خرید فایل DXF شامل کالای فیزیکی است؟',
     'طرح را از کجا دانلود کنم؟'];
   const delivery = { id: 'faq-design-delivery', url: 'https://gpante.com/faq-ai/#faq-design-delivery', links: [] };
-  for (const question of questions) {
+  for (const question of [...purchased, ...questions]) {
     assert.equal(requiredSource(state(question)), 'faq', question);
     assert.equal(groundingError(state(question), 'خرید شامل فایل طراحی قابل دانلود است.'), 'source_required', question);
     assert.equal(groundingError(state(question, [facts('products', [product])]), 'خرید شامل فایل طراحی قابل دانلود است.'), 'source_required', question);
-    assert.equal(groundingError(state(question, [facts('faq', [delivery])]), 'راهنمای تحویل فایل.\n[راهنما](' + delivery.url + ')'), null, question);
+    if (purchased.includes(question)) {
+      const response = modelRequest(state(question, [facts('faq', [approvedFaq('faq-order-download', 'بخش دانلودها یا جزئیات سفارش را ببینید.')])]), 'system');
+      assert.match(response.response.output, /\/my-account\/downloads\//, question);
+      assert.equal(groundingError(state(question, [facts('faq', [delivery])]), 'راهنمای تحویل فایل.\n[راهنما](' + delivery.url + ')'), 'faq_claim_unverified', question);
+    } else {
+      assert.equal(groundingError(state(question, [facts('faq', [delivery])]), 'راهنمای تحویل فایل.\n[راهنما](' + delivery.url + ')'), null, question);
+    }
   }
   for (const question of ['این محصول را بخرم ماکت آماده ارسال می‌شود؟', 'این محصول فیزیکی است یا دانلودی؟', 'جنس این محصول چیست؟',
     'قیمت طرح ماکت چقدر است؟', 'چطور قیمت طرح را قبل از خرید ببینم؟',
@@ -109,6 +115,28 @@ test('practical design purchase and download guidance requires current FAQ evide
   }
   assert.equal(requiredSource(state('خرید این طرح شامل چه متریالی است؟')), 'products');
   assert.equal(requiredSource(state('متن قوانین خرید و دانلود و بازپرداخت را بگو')), 'guides');
+});
+
+test('course follow-up does not turn an installer version or an incomplete catalogue into course claims', () => {
+  const url = 'https://gpante.com/course-sample/';
+  const history = [{ role: 'user', content: 'دوره کورل چی یاد می‌دهد؟' }, { role: 'assistant', content: 'آموزش مقدماتی کورل' }];
+  const course = { kind: 'page', url, title: 'دورهٔ آموزش کورل' };
+  const q = 'نرم افزار مورد آموزش چ ورژنی هست؟';
+  const version = { ...state(q, [facts('site', [{ ...course, excerpt: 'برای نصب، نسخه‌های کورل ۲۰۲۰ و ۲۰۲۱ پیشنهاد شده است.' }])]), messages: history };
+  const reply = 'مدرس در این دوره کورل ۲۰۲۱ استفاده می‌کند.\n[دوره](' + url + ')';
+  assert.equal(groundingError(version, reply), 'course_fact_unverified');
+  const sourced = { ...version, evidence: [facts('site', [{ ...course, excerpt: 'مدرس در ویدئوهای دوره از کورل ۲۰۲۱ استفاده می‌کند.' }])] };
+  assert.equal(groundingError(sourced, reply), null);
+  const scope = { ...state('این دوره تا پیشرفته هم ادامه داره؟', [facts('site', [{ ...course, excerpt: 'این دوره مقدماتی است.' }])]), messages: history };
+  assert.equal(groundingError(scope, 'دورهٔ پیشرفته نداریم.\n[دوره](' + url + ')'), 'course_fact_unverified');
+});
+
+test('the shape gate does not confuse necklaces with round boxes and keeps explicit multiple shapes grounded', () => {
+  const necklace = { ...product, name: 'جعبه گردنبند' };
+  const link = `فایل طراحی قابل دانلود. [طرح](${product.url})`;
+  const search = [{ name: 'Product_Search', ok: true, status: 'ok', results: [necklace] }];
+  assert.equal(groundingError(state('یک جعبه برای گردنبند معرفی کن', search), link), null);
+  assert.equal(groundingError(state('باکس مثلثی و بیضی دارید؟', search), link), 'shape_unverified');
 });
 
 test('known public policies use the matching current FAQ text and reject contradictory or unrelated citations', () => {
@@ -499,7 +527,7 @@ test('terminal grounding fallback distinguishes verified search misses, read err
     pendingTool: { id: 'products', function: { name: 'Product_Search', arguments: '{}' } } },
     { ...miss, pagination: { page: 3, total: 1 } });
   const unverified = result(laterPage.evidence);
-  assert.match(unverified, /نتوانستم پاسخ قابل‌استنادی/);
+  assert.match(unverified, /اگر نام یا کاربرد طرح/);
   assert.doesNotMatch(unverified, /پیدا نکردم|tel:/);
 });
 

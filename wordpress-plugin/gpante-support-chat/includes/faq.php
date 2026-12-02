@@ -17,11 +17,11 @@ function gpante_support_faq_link( $url ) {
 	if ( ! is_string( $url ) || strlen( $url ) > 512 ) {
 		return false;
 	}
-	if ( 'https://t.me/gpante_designer' === $url || preg_match( '~^https://gpante\.com/faq-ai/\#faq-[a-z0-9][a-z0-9-]{0,79}$~D', $url ) ) {
+	if ( 'https://gpante.com/my-account/downloads/' === $url || 'https://t.me/gpante_designer' === $url || preg_match( '~^https://gpante\.com/faq-ai/\#faq-[a-z0-9][a-z0-9-]{0,79}$~D', $url ) ) {
 		return true;
 	}
 	return 'https://gpante.com/' !== $url && gpante_support_reply_url( $url, '' )
-		&& ! preg_match( '~^https://gpante\.com/(?:wp-json|wp-content|wp-includes|wp-admin|wp-login\.php|wp-signup\.php|xmlrpc\.php|download|downloads|wc-api|my-account|checkout|cart)(?:/|$)~i', $url )
+		&& ! preg_match( '~^https://gpante\.com/(?:wp-json|wp-content|wp-includes|wp-admin|wp-login\.php|wp-signup\.php|xmlrpc\.php|download|downloads|wc-api|my-account|checkout|cart)(?:/|$)~i', rawurldecode( $url ) )
 		&& ! preg_match( '/\.[a-z\d]{1,8}$/i', $url );
 }
 

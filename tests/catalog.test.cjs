@@ -41,6 +41,23 @@ function response(body, headers = {}, statusCode = 200) {
   return { statusCode, headers, body };
 }
 
+test('product geometry comes from an explicit attribute, a direct title, or a stated shape, never image text', () => {
+  const context = prepare('details', { productId: 49304 }).context;
+  const get = overrides => shape(context, response([product(overrides)])).results[0].verifiedShapes;
+  const geometry = (name, terms, taxonomy = '') => ({ name, taxonomy, terms: terms.map(text => ({ name: text, slug: text })) });
+  assert.deepEqual(get({ attributes: [geometry('هندسه', ['مثلثی'], 'pa_box-shape')] }), ['triangle']);
+  assert.deepEqual(get({ attributes: [geometry('شکل محصول', ['گرد'])] }), ['round']);
+  assert.deepEqual(get({ name: 'طرح لیزر باکس هدیه مثلثی مدل بوستان' }), ['triangle']);
+  assert.deepEqual(get({ short_description: '<p>این جعبه با قاعدهٔ شش‌ضلعی طراحی شده است.</p>' }), ['hexagon']);
+  assert.deepEqual(get({ short_description: '<p>شکل باکس: بیضی</p>' }), ['oval']);
+  assert.equal(get({ name: 'باکس هدیه با در مثلثی', images: [{ src: 'https://gpante.com/wp-content/uploads/triangle.webp', alt: 'باکس مثلثی' }] }), undefined);
+  assert.equal(get({ attributes: [geometry('فرمت', ['مربعی'], 'pa_file-format')] }), undefined);
+  assert.equal(get({ name: 'باکس مثلثی', short_description: 'شکل باکس: مربع' }), undefined);
+  assert.equal(get({ name: 'باکس مثلثی یا مربع مدل الف' }), undefined);
+  assert.equal(get({ name: 'باکس مثلثی نیست' }), undefined);
+  assert.equal(get({ attributes: [geometry('شکل', ['مربع / مثلث'])] }), undefined);
+});
+
 test('normalization supports Persian/Arabic digits, letters, decimal marks and spacing', () => {
   assert.equal(normalize('  باكس\u200cآجيل ٢٫٧  MDF  '), 'باکس آجیل 2.7 mdf');
   assert.equal(normalize('ي ك ۱۲۳ ٤٥٦'), 'ی ک 123 456');
@@ -355,6 +372,9 @@ test('FAQ returns paired questions, source anchors, verified support references 
   assert.equal(result.ok, true); assert.equal(result.source, 'faq');
   assert.equal(result.results[0].url, 'https://gpante.com/faq-ai/#faq-format-cdr');
   assert.equal(result.results[0].links[1].url, 'https://t.me/gpante_designer');
+  const downloads = 'https://gpante.com/my-account/downloads/';
+  const exact = shape(context, response([faq({ links: [{ title: 'دانلودها', url: downloads }] })]));
+  assert.deepEqual(exact.results[0].links, [{ title: 'دانلودها', url: downloads }]);
   assert.equal(result.results[0].truncated, false);
   const fresh = shape(context, response([faq({ id: 'elementor-new-question', link: 'https://gpante.com/faq-ai/' })]));
   assert.equal(fresh.ok, true);
@@ -371,7 +391,9 @@ test('FAQ rejects unpublished pages, mismatched question anchors, duplicate IDs 
     assert.equal(shape(context, response([faq(override)])).status, 'invalid_response');
   }
   for (const url of ['https://t.me/gpante_designer.evil','https://t.me/gpante_designer?x=1',
-    'https://gpante.com/wp-json/users/','https://gpante.com/wp-includes/example/','https://gpante.com/my-account/']) {
+    'https://gpante.com/wp-json/users/','https://gpante.com/wp-includes/example/','https://gpante.com/my-account/',
+    'https://gpante.com/my-account/downloads', 'https://gpante.com/%6dy-account/downloads/', 'https://gpante.com/%256dy-account/downloads/',
+    'https://gpante.com/my-account/downloads/?key=private', 'https://gpante.com/my-account/downloads/file/']) {
     assert.equal(shape(context, response([faq({ links: [{ title: 'نامعتبر', url }] })])).status, 'invalid_response');
   }
   assert.equal(shape(context, response([faq(), faq()])).status, 'invalid_response');

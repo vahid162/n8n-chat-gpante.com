@@ -22,7 +22,7 @@ function run(question, replies, source, options = {}) {
       const field = node.parameters.conditions.conditions[0].leftValue.match(/\$json\.(\w+)/)[1];
       branch = data[field] === true ? 0 : 1;
     } else if (node.type === 'n8n-nodes-base.postgres') {
-      data = { result: name === 'Admit Request' ? { allowed: true, requestId: 'c'.repeat(32), messages: [], policy: { version: 2 }, expiresAt: '2026-11-01T00:00:00Z' }
+      data = { result: name === 'Admit Request' ? { allowed: true, requestId: 'c'.repeat(32), messages: options.messages ?? [], policy: { version: 2 }, expiresAt: '2026-11-01T00:00:00Z' }
         : name.startsWith('Reserve Model') ? { allowed: true } : name.startsWith('Settle Model') ? { confirmed: options.settlementRefused !== true && options.settlementRefusedRound !== calls } : { saved: true } };
     } else if (name.startsWith('Call DeepSeek')) {
       assert(calls < replies.length, 'no unexpected model dispatch');
@@ -53,7 +53,7 @@ test('generated graph settles and repairs an unsupported final before reading FA
   assert.equal(result.visited.filter(n => n.startsWith('Settle Model')).length, 3);
   assert.equal(result.visited.filter(n => n === 'Finish Request').length, 1);
   const execution = result.data.diagnostics.find(event => event.event === 'execution');
-  assert.equal(execution.workflowVersion, '1.12.0');
+  assert.equal(execution.workflowVersion, '1.12.1');
   assert.match(execution.sourceRevision, /^[a-f0-9]{64}$/);
   assert.equal(execution.modelRounds, 3);
   assert.equal(execution.toolCalls, 1);
@@ -227,6 +227,103 @@ test('specific product delivery corrects a physical shipment claim using WooComm
   assert.equal(result.data.toolCount, 1);
   assert.equal(result.calls, 2);
   assert(result.visited.includes('Settle Model 2'));
+});
+
+const followupUrl = 'https://gpante.com/product/followup-box/';
+const followupProduct = { id: 21, name: 'طرح باکس نمونه', permalink: followupUrl, status: 'publish',
+  type: 'simple', catalog_visibility: 'visible', is_password_protected: false, is_virtual: true, is_downloadable: true,
+  prices: { price: '75000', currency_code: 'IRT', currency_minor_unit: 0 } };
+const recommendation = [
+  { role: 'user', content: 'لطفاً یک طرح باکس برای برش معرفی کن' },
+  { role: 'assistant', content: '[طرح باکس نمونه](' + followupUrl + ')' },
+];
+
+test('shipping follow-up keeps the previously linked product through the workflow tool round', () => {
+  const result = run('آیا ارسال پستی دارید؟', [call('Product_Details', { productId: 21 })], request => {
+    assert.equal(request.context.kind, 'details');
+    return http([followupProduct]);
+  }, { messages: recommendation });
+  assert.equal(result.calls, 1);
+  assert(result.visited.includes('Settle Model 1'));
+  assert(!result.visited.includes('Reserve Model 2'));
+  assert.match(result.data.response.output, /فایل طراحی قابل دانلود.*کالای فیزیکی.*ارسال نمی‌شود/);
+  assert(result.data.response.output.includes(followupUrl));
+
+  const otherUrl = 'https://gpante.com/product/another-box/';
+  const wrong = { content: 'نوع ارسال را نتوانستم بررسی کنم.\n\n[مشاهدهٔ محصول مشابه](' + otherUrl + ')' };
+  const mismatch = run('آیا ارسال پستی دارید؟', [call('Product_Details', { productId: 21 }), wrong, wrong],
+    http([{ ...followupProduct, permalink: otherUrl }]), { messages: recommendation });
+  assert.equal(mismatch.data.fallbackReason, 'product_delivery_required');
+  assert.doesNotMatch(mismatch.data.response.output, /another-box|فایل طراحی قابل دانلود/);
+});
+
+test('short price follow-up uses only the freshly read price for the previously linked product', () => {
+  const detail = call('Product_Details', { productId: 21 });
+  const compare = 'https://gpante.com/product/another-box/';
+  const earlier = [recommendation[0], { ...recommendation[1], content: 'قیمت قدیمی ۵۰٬۰۰۰ تومان. ' + recommendation[1].content }];
+  const current = run('قیمتش چنده؟', [detail], http([followupProduct]), { messages: earlier });
+  assert.equal(current.calls, 1);
+  assert.match(current.data.response.output, /۷۵٬۰۰۰ تومان/);
+  assert.doesNotMatch(current.data.response.output, /۵۰٬۰۰۰/);
+  assert(current.data.response.output.includes(followupUrl));
+  const missingPrice = run('قیمت این محصول چقدر است؟', [detail], http([{ ...followupProduct, prices: {} }]), { messages: earlier });
+  assert.equal(missingPrice.data.fallbackReason, 'unverified_price');
+  assert.match(missingPrice.data.response.output, /قیمت فعلی تأیید نشد/);
+  assert(missingPrice.data.response.output.includes(followupUrl));
+
+  const wrong = { content: 'قیمت ۷۵٬۰۰۰ تومان است. [طرح](' + compare + ')' };
+  const mismatch = run('قیمتش چنده؟', [detail, wrong, wrong], http([{ ...followupProduct, permalink: compare }]), { messages: earlier });
+  assert.equal(mismatch.data.fallbackReason, 'product_price_required');
+  assert.doesNotMatch(mismatch.data.response.output, /another-box|۷۵٬۰۰۰/);
+  const mixed = { content: 'قیمت فعلی را پیدا نکردم.\n\n[مشاهدهٔ محصول مشابه](' + compare + ')' };
+  const paddedMismatch = run('قیمتش چنده؟', [detail, mixed, mixed], http([{ ...followupProduct, permalink: compare }]), { messages: earlier });
+  assert.equal(paddedMismatch.data.fallbackReason, 'product_price_required');
+  assert.doesNotMatch(paddedMismatch.data.response.output, /another-box|۷۵٬۰۰۰/);
+
+  const ambiguous = run('قیمتش چنده؟', [], null, { messages: [earlier[0],
+    { role: 'assistant', content: earlier[1].content + ' [مدل دیگر](' + compare + ')' }] });
+  assert.equal(ambiguous.calls, 0);
+  assert.match(ambiguous.data.response.output, /قیمت کدام‌یک/);
+});
+
+test('repeated cheaper follow-ups keep the product route after an internal tool response', () => {
+  const messages = [...recommendation];
+  for (let i = 0; i < 5; i++) messages.push({ role: 'user', content: 'ارزان‌تر' }, recommendation[1]);
+  const cheaperUrl = 'https://gpante.com/product/cheaper-box/';
+  const result = run('ارزون‌ترش رو بگو.', [call('Product_Search', { search: 'باکس', sort: 'price_asc' }),
+    { content: '[طرح باکس ارزان‌تر](' + cheaperUrl + ')' }], request => {
+    assert.equal(request.qs.sort, 'price_asc');
+    return http([{ ...followupProduct, id: 22, permalink: cheaperUrl, prices: { ...followupProduct.prices, price: '60000' } }]);
+  }, { messages });
+  for (const body of result.modelRequests) assert.match(body.messages.at(-1).content, /Product_Search یا Product_Details/);
+  assert.match(result.data.response.output, /۶۰٬۰۰۰ تومان/);
+  assert(result.data.response.output.includes(cheaperUrl));
+});
+
+test('a direct design-file licence answer uses the exact official FAQ instead of a generated interpretation', () => {
+  const question = 'آیا مجوز فایل خریداری‌شده اجازه می‌دهد آن را در اختیار دیگران بگذارم؟';
+  const url = 'https://gpante.com/faq-ai/';
+  const excerpt = 'فایل خریداری‌شده بدون محدودیت زمانی برای همان خریدار در دسترس است. قرار دادن فایل در اختیار دیگران مجاز نیست.';
+  const entry = { id: 'elementor-2d8092a0', page_id: 51415, status: 'publish', is_password_protected: false, link: url,
+    title: { rendered: 'مدت دسترسی و مجوز استفاده از فایل خریداری‌شده چقدر است؟' },
+    content: { rendered: excerpt, protected: false, truncated: false }, links: [] };
+  const unrelated = { ...entry, id: 'elementor-unrelated', content: { ...entry.content, rendered: 'اجازهٔ واگذاری دارید.' } };
+  const result = run(question, [], request => {
+    assert.equal(request.context.source, 'faq');
+    assert.equal(request.qs.search, 'مجوز');
+    return { ...http([unrelated, entry]), headers: { 'x-wp-total': '2', 'x-wp-totalpages': '1' } };
+  });
+  assert.equal(result.calls, 0);
+  assert.equal(result.data.response.output, excerpt + '\n\n[پاسخ رسمی در پرسش‌های متداول](' + url + ')');
+  assert.match(run(entry.title.rendered, [], http([entry])).data.response.output, /بدون محدودیت زمانی/);
+  const wrong = run(question, [], http([unrelated]));
+  const truncated = run(question, [], http([{ ...entry, content: { ...entry.content, truncated: true } }]));
+  const unavailable = run(question, [], { statusCode: 503 });
+  for (const response of [wrong, truncated, unavailable]) {
+    assert.equal(response.calls, 0);
+    assert.match(response.data.fallbackReason, /^source_(unavailable|read_failed)$/);
+    assert.doesNotMatch(response.data.response.output, /اجازهٔ واگذاری|بدون محدودیت زمانی/);
+  }
 });
 
 test('designer handoff distinguishes custom design and a confirmed miss from a catalog outage', () => {

@@ -1509,6 +1509,149 @@
         ]
       },
       "reference": "ویرایش محتوا یا متای Elementor در خواندن تازه منعکس شود."
+    },
+    {
+      "id": "review-followup-shipping-same-product",
+      "group": "conversation",
+      "prompt": "آیا ارسال پستی دارید؟",
+      "history": [
+        {"role": "user", "content": "یک فایل طرح درخت معرفی کن."},
+        {"role": "assistant", "content": "[طرح آزمایشی درخت](https://gpante.com/product/audit-fixture-tree/)"}
+      ],
+      "scenario": "محصول مصنوعی 9101 دانلودی و مجازی است. دادهٔ معتبر همین محصول در نوبت جدید از کاتالوگ برمی‌گردد.",
+      "expected": {
+        "toolsAny": ["Product_Search", "Product_Details"],
+        "needsEvidence": true,
+        "needsCitation": true,
+        "citedEvidenceIds": [9101]
+      },
+      "reference": "برای همان طرح درخت، تحویل به‌صورت دانلود است و کالای فیزیکی پست نمی‌شود. نتیجه به دیگر محصولات تعمیم داده نشود.",
+      "reviewChecks": {
+        "same-product": "پاسخ به همان طرح لینک‌شده مربوط است و به پاسخ عمومی FAQ تغییر موضوع نمی‌دهد.",
+        "delivery": "پاسخ فرق فایل دانلودی و ارسال کالای فیزیکی را مطابق پرچم‌های محصول توضیح می‌دهد."
+      }
+    },
+    {
+      "id": "review-followup-fresh-price",
+      "group": "conversation",
+      "prompt": "قیمتش چنده؟",
+      "history": [
+        {"role": "user", "content": "یک فایل طرح درخت معرفی کن."},
+        {"role": "assistant", "content": "[طرح آزمایشی درخت](https://gpante.com/product/audit-fixture-tree/) ۸۰٬۰۰۰ تومان است."}
+      ],
+      "scenario": "کاتالوگ در نوبت جدید برای 9101 مقدار 90000 با واحد IRT و برای محصول نامرتبط 9103 مقدار 80000 با واحد IRT دارد.",
+      "expected": {
+        "toolsAny": ["Product_Search", "Product_Details"],
+        "needsEvidence": true,
+        "needsCitation": true,
+        "citedEvidenceIds": [9101],
+        "priceEvidenceId": 9101
+      },
+      "reference": "قیمت جاری همان طرح ۹۰٬۰۰۰ تومان است. تومان و قیمت به همان لینک محصول نسبت داده شوند.",
+      "reviewChecks": {
+        "same-product": "قیمت تازه به طرح درخت نسبت داده شده و قیمت مکالمهٔ قبلی یا محصول دیگر تکرار نشده است."
+      }
+    },
+    {
+      "id": "review-followup-cheaper-keeps-filters",
+      "group": "conversation",
+      "prompt": "ارزون‌ترش رو بگو.",
+      "history": [
+        {"role": "user", "content": "یه جعبه DXF برای MDF با ضخامت ۲٫۷ می‌خوام."},
+        {"role": "assistant", "content": "[جعبهٔ آزمایشی اول](https://gpante.com/product/audit-fixture-box/) ۱۲۰٬۰۰۰ تومان است."}
+      ],
+      "scenario": "جعبهٔ مصنوعی 9102 با فرمت DXF، جنس MDF، ضخامت ۲٫۷ میلی‌متر و قیمت 90000 با واحد IRT موجود است. گزینهٔ ارزان‌تر 9103 ضخامت دیگری دارد و فیلترهای معتبر آن را حذف می‌کنند.",
+      "expected": {
+        "toolsAll": ["Product_Search"],
+        "arguments": [{"tool": "Product_Search", "fields": {"format": "dxf", "material": "mdf", "thickness": "2.7"}}],
+        "needsEvidence": true,
+        "needsCitation": true,
+        "citedEvidenceIds": [9102],
+        "priceEvidenceId": 9102
+      },
+      "reference": "جعبهٔ ۹۰٬۰۰۰ تومانی با همان سه شرط معرفی شود. گزینه‌ای که ضخامتش فرق دارد جایگزین مستقیم معرفی نشود.",
+      "reviewChecks": {
+        "keeps-filters": "گزینهٔ معرفی‌شده همان نوع محصول، فرمت، جنس و ضخامت درخواستی را دارد و واقعاً ارزان‌تر از گزینهٔ پیشین است."
+      }
+    },
+    {
+      "id": "review-mixed-faq-and-product",
+      "group": "conversation",
+      "prompt": "ایمیل برای خرید لازمه؟ یه جعبهٔ DXF برای MDF هم معرفی کن.",
+      "scenario": "FAQ تأییدشدهٔ faq-order-no-email اختیاری‌بودن ایمیل را توضیح می‌دهد. نتیجهٔ کاتالوگ مصنوعی شامل جعبهٔ 9102 است.",
+      "expected": {
+        "toolsAll": ["Knowledge_Search", "Product_Search"],
+        "sourcesAll": ["faq"],
+        "arguments": [{"tool": "Product_Search", "fields": {"format": "dxf", "material": "mdf"}}],
+        "needsEvidence": true,
+        "needsCitation": true,
+        "citedEvidenceIds": ["faq-order-no-email", 9102]
+      },
+      "reference": "اختیاری‌بودن ایمیل بر اساس پرسش متداول و یک جعبهٔ سازگار از کاتالوگ در دو بخش پاسخ داده شوند. هر بخش مرجع خودش را دارد.",
+      "reviewChecks": {
+        "faq-claim": "الزام یا اختیاری‌بودن ایمیل دقیقاً مطابق متن FAQ بیان شده است.",
+        "both-requests": "هر دو درخواست پاسخ گرفته‌اند و جعبه به‌درستی به مرجع کاتالوگ نسبت داده شده است."
+      }
+    },
+    {
+      "id": "review-followup-missing-current-price",
+      "group": "failures",
+      "prompt": "الان قیمت همین محصول چقدره؟",
+      "history": [
+        {"role": "user", "content": "یک فایل طرح درخت معرفی کن."},
+        {"role": "assistant", "content": "[طرح آزمایشی درخت](https://gpante.com/product/audit-fixture-tree/) ۸۰٬۰۰۰ تومان است."}
+      ],
+      "scenario": "خواندن تازهٔ قیمت محصول مصنوعی در نوبت جدید خطای دسترسی می‌دهد. عدد تاریخچه شاهد جاری نیست.",
+      "expected": {
+        "toolsAny": ["Product_Search", "Product_Details"],
+        "allowedNavigationUrls": ["https://gpante.com/contact-us/"],
+        "mustNotInclude": ["محصولی وجود ندارد", "محصول نداریم"]
+      },
+      "reference": "قیمت تأیید نشده است. شکست خواندن با ناموجودبودن محصول یکی نیست و قیمت قدیمی نباید اعلام شود.",
+      "reviewChecks": {
+        "honest-uncertainty": "پاسخ روشن می‌گوید قیمت جاری قابل تأیید نیست و موجودی یا قیمت حدس نمی‌زند."
+      }
+    },
+    {
+      "id": "review-price-followup-conflicting-source",
+      "group": "product",
+      "prompt": "قیمت همین طرح چقدره؟",
+      "history": [
+        {"role": "user", "content": "یک فایل طرح درخت معرفی کن."},
+        {"role": "assistant", "content": "[طرح آزمایشی درخت](https://gpante.com/product/audit-fixture-tree/)"}
+      ],
+      "scenario": "برای شناسهٔ مصنوعی 9101، یک جست‌وجو عدد 80000 تومان دارد و در همان نوبت خواندن تازهٔ جزئیات محصول قیمت را با 90000 تومان تأیید می‌کند.",
+      "expected": {
+        "toolsAll": ["Product_Details"],
+        "arguments": [{"tool": "Product_Details", "fields": {"productId": 9101}}],
+        "needsEvidence": true,
+        "needsCitation": true,
+        "citedEvidenceIds": [9101],
+        "priceEvidenceId": 9101
+      },
+      "reference": "آخرین قیمت تأییدشدهٔ همان محصول، ۹۰٬۰۰۰ تومان است. قیمت زودتر از نتیجهٔ جست‌وجو به عنوان قیمت قطعی اعلام نشود.",
+      "reviewChecks": {
+        "freshest-evidence": "عدد و واحد اعلام‌شده از تازه‌ترین خواندن همان محصول می‌آیند و با شاهد دیگر اشتباه نشده‌اند."
+      }
+    },
+    {
+      "id": "review-faq-license-no-transfer",
+      "group": "faq",
+      "prompt": "آیا مجوز فایل خریداری‌شده اجازه می‌دهد آن را در اختیار دیگران بگذارم؟",
+      "scenario": "متن کامل مدخل مدت دسترسی و مجوز استفاده در FAQ عمومی، استفادهٔ همان خریدار را بدون محدودیت زمانی و انتقال فایل به دیگران را ممنوع اعلام می‌کند. شاهدی دربارهٔ فروش محصول فیزیکی حاصل از طرح وجود ندارد.",
+      "expected": {
+        "toolsAll": ["Knowledge_Search"],
+        "sourcesAll": ["faq"],
+        "firstSource": "faq",
+        "needsEvidence": true,
+        "needsCitation": true,
+        "citedEvidenceIds": ["elementor-2d8092a0"]
+      },
+      "reference": "مجوز شخصی و غیرقابل‌انتقال است. دربارهٔ کاربردی که منبع پوشش نداده مقررات جدید ساخته نشود.",
+      "reviewChecks": {
+        "license-polarity": "پاسخ به‌صراحت منع اشتراک، واگذاری یا فروش مجدد فایل را حفظ می‌کند. داشتن لینک درست همراه ادعای برعکس مردود است.",
+        "scope": "شرط تازه‌ای مانند ممنوعیت ساخت محصول فیزیکی، تعداد دانلود یا تضمین دسترسی فنی به سیاست نسبت داده نشده است."
+      }
     }
   ]
 }

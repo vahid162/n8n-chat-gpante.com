@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline contract checks, recorded-answer checks, or opt-in public FAQ retrieval.
 
-Never dispatches a model or reads credentials. Scores explicit checks only, not
-semantic truth. Reports case IDs and failure codes rather than answer text.
+Never dispatches a model or reads credentials. Reports automatic checks and
+operator-entered semantic grades separately, without echoing answer text.
 """
 import argparse
 from decimal import Decimal, InvalidOperation
@@ -21,8 +21,8 @@ TOOLS = {"Product_Search", "Product_Details", "Knowledge_Search", "Knowledge_Rea
 SOURCES = {"faq", "articles", "guides", "products", "site"}
 PRODUCT_FILTERS = {"format", "material", "thickness", "categoryId"}
 LINKS = re.compile(r"https?://[^\s<>()[\]]+")
-PRICE = re.compile(r"([0-9۰-۹٠-٩][0-9۰-۹٠-٩,٬٫.\s]*?)\s*(تومان|ریال|دلار|یورو|IRT|IRR|USD|EUR)\b", re.I)
-CURRENCIES = {"تومان": "IRT", "ریال": "IRR", "دلار": "USD", "یورو": "EUR"}
+PRICE = re.compile(r"([0-9۰-۹٠-٩][0-9۰-۹٠-٩,٬٫.\s]*?)\s*(هزار|میلیون)?\s*(تومان|تومن|ریال|دلار|یورو|IRT|IRR|USD|EUR)\b", re.I)
+CURRENCIES = {"تومان": "IRT", "تومن": "IRT", "ریال": "IRR", "دلار": "USD", "یورو": "EUR"}
 
 
 def normalize(value):
@@ -52,13 +52,17 @@ def safe_reference(url):
             and (not parsed.fragment or re.fullmatch(r"faq-[a-z0-9][a-z0-9-]{0,79}", parsed.fragment) is not None))
 
 
+def item_references(item):
+    return {item[key] for key in ("url", "link", "permalink")
+            if isinstance(item.get(key), str) and safe_reference(item[key])}
+
+
 def references(value):
     found = set()
     if isinstance(value, dict):
-        for key, item in value.items():
-            if key in {"url", "link", "permalink"} and isinstance(item, str) and safe_reference(item):
-                found.add(item)
-            elif isinstance(item, (dict, list)):
+        found.update(item_references(value))
+        for item in value.values():
+            if isinstance(item, (dict, list)):
                 found.update(references(item))
     elif isinstance(value, list):
         for item in value:
@@ -81,6 +85,35 @@ def prices(value):
         for item in value:
             found.update(prices(item))
     return found
+
+
+def quoted_prices(answer):
+    for number, scale, currency in PRICE.findall(answer.replace("**", "")):
+        value = amount(number)
+        if value is not None and scale:
+            sign, digits, exponent = value.as_tuple()
+            value = Decimal((sign, digits, exponent + (3 if scale == "هزار" else 6)))
+        yield value, CURRENCIES.get(currency, currency.upper())
+
+
+def claims_free(text):
+    return re.search(r"رایگان\s+(?:است|هست|می باشد)\b", normalize(text)) is not None
+
+
+def price_bound_to_product(answer, target_urls):
+    blocks = re.split(r"\n\s*\n", answer.strip())
+    # The deterministic reply can put its sole product citation on a separate line.
+    if len(blocks) == 2:
+        standalone_link = re.fullmatch(r"\[[^\]\n]+\]\((https?://[^\s<>()[\]]+)\)", blocks[1])
+        if standalone_link and standalone_link[1] in target_urls:
+            blocks = [answer]
+    for block in blocks:
+        if not (any(quoted_prices(block)) or claims_free(block)):
+            continue
+        product_urls = {url for url in LINKS.findall(block) if url.startswith("https://gpante.com/product/")}
+        if not product_urls or not product_urls.issubset(target_urls):
+            return False
+    return True
 
 
 def validate_corpus(corpus):
@@ -107,6 +140,19 @@ def validate_corpus(corpus):
         if any(not isinstance(group, list) or not group or any(not isinstance(v, str) or not v for v in group)
                for group in expected.get("mustIncludeAny", [])):
             raise ValueError("Invalid answer fragments")
+        cited_ids = expected.get("citedEvidenceIds", [])
+        if not isinstance(cited_ids, list) or any(
+                not (type(value) is int and value > 0
+                     or isinstance(value, str) and re.fullmatch(r"[a-z0-9-]{1,80}", value)) for value in cited_ids):
+            raise ValueError("Invalid required citation IDs")
+        if "priceEvidenceId" in expected and (type(expected["priceEvidenceId"]) is not int
+                or expected["priceEvidenceId"] <= 0 or expected["priceEvidenceId"] not in cited_ids):
+            raise ValueError("A price target requires the same product as a required citation")
+        review = case.get("reviewChecks")
+        if review is not None and (not isinstance(review, dict) or not review or any(
+                not re.fullmatch(r"[a-z0-9-]{1,80}", key) or not isinstance(criterion, str) or not criterion.strip()
+                for key, criterion in review.items())):
+            raise ValueError("Invalid human review criteria")
         retrieval = case.get("retrieval")
         if retrieval is not None and (not isinstance(retrieval.get("query"), str)
                 or not (retrieval.get("expectedAnyTitles") or retrieval.get("expectedAnyIds"))):
@@ -162,11 +208,12 @@ def evaluate_case(case, sample):
     if len(calls) > 3:
         failures.append("tool_limit")
     model_calls = sample.get("modelCalls")
-    if model_calls is not None and (type(model_calls) is not int or not 1 <= model_calls <= 4):
+    if model_calls is not None and (type(model_calls) is not int or not 0 <= model_calls <= 4):
         failures.append("model_limit")
 
     evidence = []
     evidence_sources = set()
+    price_item = None
     constrained_discovery = any(contract["tool"] == "Product_Search" and
         set(contract["fields"]).intersection(PRODUCT_FILTERS)
         for contract in expected.get("arguments", []))
@@ -186,6 +233,10 @@ def evaluate_case(case, sample):
             if call.get("name") == "Product_Search":
                 discovered_ids.update(normalize(item["id"]) for item in result["results"]
                                       if isinstance(item, dict) and "id" in item)
+            if "priceEvidenceId" in expected and call.get("name") in {"Product_Search", "Product_Details"}:
+                for item in result["results"]:
+                    if isinstance(item, dict) and item.get("id") == expected["priceEvidenceId"]:
+                        price_item = item
             evidence.extend(result["results"])
             if result.get("source") == call_source(call):
                 evidence_sources.add(result.get("source"))
@@ -199,12 +250,22 @@ def evaluate_case(case, sample):
         failures.append("unretrieved_citation")
     if expected.get("needsCitation") and not urls.intersection(references(evidence)):
         failures.append("missing_citation")
-    known_prices = prices(evidence)
-    for number, currency in PRICE.findall(answer):
-        if (amount(number), CURRENCIES.get(currency, currency.upper())) not in known_prices:
-            failures.append("unretrieved_price")
-    if re.search(r"رایگان\s+(?:است|هست|می باشد)\b", normalize(answer)) and not any(value == 0 for value, _ in known_prices):
-        failures.append("unretrieved_price")
+    for evidence_id in expected.get("citedEvidenceIds", []):
+        if not any(isinstance(item, dict) and item.get("id") == evidence_id
+                   and item_references(item).intersection(urls) for item in evidence):
+            failures.append("missing_evidence_citation:" + str(evidence_id))
+    price_targeted = "priceEvidenceId" in expected
+    known_prices = prices(price_item if price_targeted else evidence)
+    by_amount = list(quoted_prices(answer))
+    is_free = claims_free(answer)
+    if price_targeted:
+        if not by_amount and not is_free:
+            failures.append("missing_price")
+        elif not price_bound_to_product(answer, item_references(price_item or {})):
+            failures.append("unbound_product_price")
+    if (any(quote not in known_prices for quote in by_amount)
+            or is_free and not any(value == 0 for value, _ in known_prices)):
+        failures.append("unretrieved_product_price" if price_targeted else "unretrieved_price")
     text = normalize(answer)
     if any(normalize(fragment) in text for fragment in expected.get("mustNotInclude", [])):
         failures.append("forbidden_fragment")
@@ -225,11 +286,31 @@ def evaluate_samples(corpus, samples):
         if not isinstance(sample, dict) or sample.get("id") not in case_ids or sample["id"] in mapping:
             raise ValueError("Unknown, duplicate, or invalid sample ID")
         mapping[sample["id"]] = sample
-    results = [evaluate_case(case, mapping[case["id"]]) if case["id"] in mapping
-               else {"id": case["id"], "passed": False, "failures": ["missing_sample"]}
-               for case in corpus["cases"]]
-    return {"mode": "recorded_samples", "total": len(results), "passed": sum(r["passed"] for r in results),
-            "semanticReviewRequired": True, "cases": results}
+    results = []
+    review_counts = {"passed": 0, "failed": 0, "pending": 0}
+    for case in corpus["cases"]:
+        sample = mapping.get(case["id"])
+        result = evaluate_case(case, sample) if sample is not None else {
+            "id": case["id"], "passed": False, "failures": ["missing_sample"]}
+        criteria = case.get("reviewChecks", {})
+        if sample is not None and "humanReview" in sample:
+            review = sample["humanReview"]
+            if (not criteria or not isinstance(review, dict) or review.keys() != criteria.keys()
+                    or any(type(verdict) is not bool for verdict in review.values())
+                    or "invalid_sample" in result["failures"]):
+                raise ValueError("Invalid human review for case: " + case["id"])
+            failed = [key for key, verdict in review.items() if not verdict]
+            result["humanReview"] = {"status": "failed" if failed else "passed", "failedChecks": sorted(failed)}
+        elif criteria:
+            result["humanReview"] = {"status": "pending"}
+        if criteria:
+            review_counts[result["humanReview"]["status"]] += 1
+        results.append(result)
+    report = {"mode": "recorded_samples", "total": len(results), "passed": sum(r["passed"] for r in results),
+              "semanticReviewRequired": True, "cases": results}
+    if sum(review_counts.values()):
+        report["humanReview"] = review_counts
+    return report
 
 
 def public_reader(base_url):
@@ -281,8 +362,11 @@ def main():
     mode.add_argument("--samples", type=Path, help="Private, manually captured synthetic samples; never contacts a model")
     mode.add_argument("--retrieve", action="store_true", help="Read the public FAQ endpoint; no model calls")
     mode.add_argument("--retrieval-fixture", type=Path, help="Offline JSON mapping query strings to public-shaped result arrays")
+    parser.add_argument("--require-human-review", action="store_true", help="Require passing human grades for all rubric cases in --samples")
     parser.add_argument("--base-url", default=PUBLIC_FAQ)
     args = parser.parse_args()
+    if args.require_human_review and not args.samples:
+        parser.error("--require-human-review requires --samples")
     try:
         corpus = json.loads(args.corpus.read_text())
         validate_corpus(corpus)
@@ -297,6 +381,10 @@ def main():
             result = {"mode": "corpus_validation", "cases": len(corpus["cases"]), "valid": True,
                       "generationEvaluated": False, "networkUsed": False}
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.require_human_review:
+            review = result.get("humanReview", {})
+            if not review.get("passed") or review["failed"] or review["pending"]:
+                return 1
         return 0 if result.get("valid") or result["passed"] == result["total"] else 1
     except (ValueError, OSError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)

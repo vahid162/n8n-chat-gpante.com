@@ -195,11 +195,32 @@ test('course syllabus and product package contents retain their own current-turn
     assert.equal(groundingError(state(question, [facts('faq')]), 'دوره شامل رسم شکل است.'), 'source_required', question);
   }
   const details = { name: 'Product_Details', source: 'products', ok: true,
-    results: [{ ...product, description: 'بسته شامل قطعات بدنه و سقف است.' }] };
+    results: [{ ...product, summary: 'بسته شامل قطعات بدنه و سقف است. ابعاد آن ۳۰ در ۲۰ سانتی‌متر است.' }] };
   for (const question of ['خرید طرح ماکت شامل چه قطعاتی است؟', 'خرید این طرح شامل چه بخش‌هایی است؟']) {
     assert.equal(requiredSource(state(question)), null, question);
     assert.equal(groundingError(state(question, [details]), 'بسته شامل قطعات بدنه و سقف است.\n[محصول](' + product.url + ')'), null, question);
   }
+  const modelReply = (question, text, evidence = [details]) => modelResult(state(question, evidence), { statusCode: 200, body: {
+    usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }, choices: [{ finish_reason: 'stop', message: { content: text } }],
+  } });
+  const link = '\n[محصول](' + product.url + ')';
+  for (const [question, answer] of [
+    ['خرید طرح ماکت شامل چه قطعاتی است؟', 'بسته شامل قطعات بدنه و سقف است.'],
+    ['ابعاد این باکس چیست؟', 'ابعاد این مدل ۳۰ در ۲۰ سانتی‌متر است.'],
+  ]) {
+    const result = modelReply(question, answer + link);
+    assert.equal(result.success, true);
+    assert.equal(result.output, answer + link);
+  }
+  const second = { ...product, id: 2, name: 'مدل دوم', url: 'https://gpante.com/product/box-2/', summary: 'بسته شامل قطعات بدنه است.' };
+  const comparison = 'بستهٔ اول قطعات بدنه و سقف دارد.' + link + '\n\nبستهٔ دوم فقط قطعات بدنه دارد.\n[مدل دوم](' + second.url + ')';
+  const compared = modelReply('این دو مدل چه تفاوتی دارند؟', comparison, [details, { ...details, results: [second] }]);
+  assert.equal(compared.success, true);
+  assert.equal(compared.output, comparison);
+  const badPrice = modelReply('بسته شامل چه قطعاتی است و قیمتش چقدر است؟', 'قیمت بسته شامل قطعات بدنه ۶۰٬۰۰۰ تومان است.' + link);
+  assert.equal(badPrice.success, true);
+  assert.match(badPrice.output, /۵۰٬۰۰۰ تومان/);
+  assert.doesNotMatch(badPrice.output, /۶۰٬۰۰۰/);
 });
 
 test('a linked verified virtual download must be introduced as a downloadable design file', () => {

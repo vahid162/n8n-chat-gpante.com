@@ -598,6 +598,10 @@ function productCard(item, question) {
 
 function verifiedProductReply(state, output, error) {
   if (error && !['unverified_price', 'price_mismatch', 'attribute_mismatch', 'product_type_required'].includes(error)) return null;
+  const question = replyText(state.chatInput);
+  // Cards do not represent package contents, dimensions or a comparison's explanation.
+  const asksForExplanation = /ابعاد|اندازه(?:\s*ها)?(?:\s*(?:ی|اش))?(?=[\s؟?!،.]|$)|محتویات|مقایسه|تفاوت|(?:چه|چند) (?:قطعه|قطعات|بخش)|(?:قطعات|بخش های) (?:بسته|محصول|طرح)/.test(question);
+  if (!error && asksForExplanation) return null;
   const reads = (state.evidence || []).filter(e => e.ok && (['Product_Search', 'Product_Details'].includes(e.name)
     || e.name === 'Knowledge_Search' && e.source === 'site'));
   const items = new Map(reads.flatMap(e => (e.results || []).filter(item => typeof item.url === 'string'
@@ -612,7 +616,6 @@ function verifiedProductReply(state, output, error) {
   const supporting = blocks.filter(b => b.links.some(url => !items.has(url)));
   // An ambiguous mixed section cannot assign its claims to either source safely.
   if (supporting.some(b => b.links.some(url => items.has(url)))) return null;
-  const question = replyText(state.chatInput);
   const cards = links.slice(0, 3).map(url => productCard(items.get(url), question));
   let text = cards.map(card => card.text).join('\n\n');
   if (reads.some(e => e.coverage?.complete === false || e.status === 'incomplete_source')) text = 'پوشش جست‌وجو کامل نیست.\n\n' + text;

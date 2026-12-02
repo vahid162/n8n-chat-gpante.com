@@ -2,6 +2,8 @@
 
 const DESIGNER_CALL_URI = 'tel:+989179509010';
 const CONTACT_URL = 'https://gpante.com/contact-us/';
+const ACCOUNT_URL = 'https://gpante.com/my-account/';
+const FAQ_URL = 'https://gpante.com/faq-ai/';
 
 function validate(input) {
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
@@ -86,6 +88,68 @@ function deliveryFollowup(text) {
   return /^(?:(?:ارسال|تحویل)(?:ش| آن)?\s*(?:چی|چه|چطور)|(?:کی|چه وقت|چه زمانی)\s*(?:به دستم )?می\s*رس[هد]|(?:فایل|طرح)(?: را| رو)?\s+از کجا\s+(?:بگیر|دریافت))/.test(replyText(text));
 }
 
+function previousDialogue(state) {
+  const turns = (state.messages || []).filter(message => message.role === 'user' || message.role === 'assistant');
+  return turns.at(-1)?.role === 'user' && turns.at(-1)?.content === state.chatInput ? turns.slice(0, -1) : turns;
+}
+
+function independentQuestion(text) {
+  return /[؟?!]\s*[\p{L}\d]| و (?:آیا|چرا|چه|چطور|چگونه|بگو|لطفا|لطفاً|می ?خوا|معرفی|(?:این |همین )?(?:محصول|طرح|باکس|فرمت|ضخامت|قیمت|گزینه|مقاله|آموزش|نصب|نسخه|لینک))/u.test(text);
+}
+
+function privateOrderReply(state) {
+  const q = replyText(state.chatInput);
+  const mixed = independentQuestion(q);
+  if (!mixed && publicFaqTopic(q) === 'فایل را ندیدم') return null;
+  const placed = /خریدم|خرید(?:اری)? کرد(?:م|ه ام)|پرداخت کرد(?:م|ه ام)|سفارش داد(?:م|ه ام)/;
+  const personal = /(?:سفارش|مرسوله|خرید)(?:\s*م|\s*ام| من| خودم)(?=[\s؟?!،.]|$)|(?:شماره|کد)\p{M}*(?: ی)? سفارش\s*[:#]?\s*\d|سفارش (?:شماره\s*)?#?\d/u;
+  const asking = /وضعیت|پیگیری|رهگیری|ارسال|تحویل|پرداخت (?:شده|تایید|تأیید)|(?:چی|چه) شد|(?:کی|چه وقت|چه زمانی).*می\s*رس[هد]|نرسید|کجا(?:ست|س|ه)/;
+  const previous = previousDialogue(state).findLast(message => message.role === 'user' && !deliveryFollowup(message.content));
+  const orderFollowup = deliveryFollowup(q) && !/فایل|دانلود|دوره|آموزش|نصب|یادگیری|کورل/.test(q)
+    && previous && (personal.test(replyText(previous.content)) || placed.test(replyText(previous.content)));
+  const deliveryOnly = !mixed && /(?:فایل|طرح)(?: را| رو)? از کجا (?:بگیر|دریافت)|دانلود/.test(q);
+  if (!(asking.test(q) && (personal.test(q) || placed.test(q)) && !deliveryOnly) && !orderFollowup) return null;
+  return 'به وضعیت سفارش شخصی یا زمان تحویل آن دسترسی ندارم. وضعیت را در بخش سفارش‌های حساب کاربری بررسی کنید. اگر سفارش را پیدا نکردید، از صفحهٔ تماس با پشتیبانی پیگیری کنید.'
+    + (mixed ? ' سؤال دیگر را در پیام جداگانه بفرستید تا بتوانم همان موضوع را بررسی کنم.' : '')
+    + '\n\n[حساب کاربری](' + ACCOUNT_URL + ')\n[تماس با پشتیبانی](' + CONTACT_URL + ')';
+}
+
+function productUrls(text) {
+  return [...new Set([...String(text || '').matchAll(/https:\/\/gpante\.com\/product\/[^\s<>()[\]،؛؟!?#]+/gi)]
+    .map(match => match[0].replace(/[.,،؛]+$/, '')).filter(safeReplyLink))];
+}
+
+function productDeliveryTarget(state, text = state.chatInput, followup = true) {
+  const q = replyText(text);
+  if (!/ارسال|تحویل|مرسوله|(?:^| )پست(?: |$)|ماکت آماده|کالای فیزیکی|دانلودی|می\s*رس[هد]/.test(q)) return null;
+  const direct = productUrls(text);
+  if (direct.length === 1) return direct[0];
+  if (!followup || direct.length) return null;
+  const prior = previousDialogue(state).at(-1);
+  const referring = /(?:این|همین|آن) (?:ماکت|محصول|طرح|فایل|باکس)|^(?:آیا )?(?:ارسال پستی|ارسالتون|(?:با )?پست|ارسالش|تحویلش)/.test(q) || deliveryFollowup(q);
+  if (!referring || prior?.role !== 'assistant') return null;
+  const urls = productUrls(prior.content);
+  return urls.length === 1 ? urls[0] : null;
+}
+
+function verifiedDeliveryProduct(state, target) {
+  if (!target) return null;
+  const normalize = url => decodeURIComponent(url).replace(/\/$/, '');
+  return (state.evidence || []).filter(read => read.ok && ['Product_Search', 'Product_Details'].includes(read.name))
+    .flatMap(read => read.results || []).findLast(item => safeReplyLink(item.url)
+      && normalize(item.url) === normalize(target)) || null;
+}
+
+function verifiedProductDeliveryReply(state) {
+  if (/قیمت|ضخامت|فرمت|مشخصات|موجودی|نسخه|متریال|مجوز|یا (?:چه محصول|چه طرح|معرفی)|و (?:معرفی|قیمت|چگونه|چطور)/.test(replyText(state.chatInput))) return null;
+  const item = verifiedDeliveryProduct(state, productDeliveryTarget(state));
+  if (!item) return null;
+  const digital = item.virtual === true && item.downloadable === true;
+  const output = digital ? 'این محصول فایل طراحی قابل دانلود است. ماکت آماده یا کالای فیزیکی با این خرید ارسال نمی‌شود.'
+    : 'نوع دقیق تحویل، زمان یا هزینهٔ ارسال این محصول از اطلاعات فعلی مشخص نیست. توضیحات محصول را بررسی کنید یا از پشتیبانی بپرسید.';
+  return output + '\n\n[مشاهدهٔ محصول](' + item.url + ')' + (digital ? '' : '\n[تماس با پشتیبانی](' + CONTACT_URL + ')');
+}
+
 function publicFaqTopic(text) {
   const q = replyText(text).replace(/[؟?!\.]+$/, '').trim();
   if (/^(?:روش|نحوه(?: ی)?|روال|مراحل|راهنمای) (?:خرید|ثبت سفارش|سفارش)(?: (?:طرح(?: ها)?|فایل(?: طراحی)?))?(?: (?:از|در) (?:این )?سایت)?(?: (?:چیه|چطوره|چیست|چگونه است))?$/.test(q)
@@ -105,6 +169,46 @@ function firstPublicFaqTopic(state, required = requiredSource(state)) {
   const q = replyText(state.chatInput);
   if (/\d|رایگان|قیمت|لغو|بازپرداخت|مرجوع|پس گرفتن پول|متن قوانین|مجوز|لایسنس|ثبت نام|خرید مهمان|بدون حساب|ایمیل|تلفن|حساب کاربری|دوره|آموزش|کورل|corel|dxf|cdr|svg|pdf|اختصاصی|سفارشی|پیگیری|کد رهگیری| و (?:چطور|چگونه|آیا|چرا|می ?خوا)/.test(q)) return null;
   return publicFaqTopic(q);
+}
+
+const FAQ_POLICY_BY_QUERY = {
+  'سفارش طرح': 'faq-order-process',
+  'تحویل فایل': 'elementor-55836bfc',
+  'فایل را ندیدم': 'faq-order-missing',
+  'ایمیل': 'faq-order-no-email',
+  'موبایل': 'faq-order-no-email',
+  'خرید مهمان': 'faq-order-login',
+};
+
+function policyFaqSelection(state) {
+  if (requiredSource(state) !== 'faq' || privateOrderReply(state)) return null;
+  const q = replyText(state.chatInput).replace(/،/g, '');
+  if (independentQuestion(q)) return null;
+  let query = firstPublicFaqTopic({ chatInput: state.chatInput }, 'faq');
+  if (!query && !/\d|رایگان|قیمت|لغو|بازپرداخت|دوره|آموزش|کورل|مقاله|نصب|فرمت|ضخامت|اختصاصی|سفارشی|\b(?:dxf|cdr|svg|pdf)\b| و /.test(q)) {
+    if (/^(?:آیا )?خرید (?:طرح|فایل طراحی) شامل (?:ماکت آماده|کالای فیزیکی)(?: است| می شود)?[؟?!\.]*$/.test(q)
+      || /^(?:(?:بعد|پس) از (?:خرید|پرداخت)|خریدم[؛;]|خرید کردم) (?:چی|چه چیزی) (?:دریافت|تحویل) می\s*(?:کنم|گیرم)[؟?!\.]*$/.test(q)) query = 'تحویل فایل';
+    else if (/^(?:آیا )?(?:ایمیل ندارم.{0,30}(?:خرید|سفارش)|(?:بدون ایمیل|ایمیل .{0,30}(?:اجباری|اختیاری|الزامی|لازم)).{0,35}(?:خرید|سفارش)|(?:برای خرید|برای ثبت سفارش) .{0,25}ایمیل .{0,20}(?:اجباری|اختیاری|الزامی|لازم))/.test(q)) query = 'ایمیل';
+    else if (/^(?:آیا )?(?:(?:شماره(?:ی| ی)? )?(?:موبایل|تلفن|همراه).{0,25}(?:برای خرید|برای سفارش)|(?:برای خرید|برای ثبت سفارش) .{0,25}(?:موبایل|تلفن|همراه))/.test(q)
+      && /اجبار|الزام|ضروری|لازم/.test(q)) query = 'موبایل';
+    else if (/^(?:آیا )?(?:خرید مهمان|بدون (?:ساخت )?حساب(?: کاربری)?.{0,35}(?:خرید|سفارش)|برای خرید.{0,30}(?:حساب کاربری|ثبت نام|وارد حساب))/.test(q)) query = 'خرید مهمان';
+  }
+  return query ? { query, id: FAQ_POLICY_BY_QUERY[query] } : null;
+}
+
+function verifiedFaqReply(state) {
+  const policy = policyFaqSelection(state);
+  if (!policy) return null;
+  const url = FAQ_URL + (policy.id.startsWith('faq-') ? '#' + policy.id : '');
+  const entry = (state.evidence || []).filter(read => read.ok && read.source === 'faq' && read.name === 'Knowledge_Search')
+    .flatMap(read => read.results || []).find(item => item.kind === 'faq' && item.id === policy.id && item.url === url
+      && item.truncated === false && typeof item.excerpt === 'string');
+  if (!entry) return null;
+  const excerpt = entry.excerpt.replace(/(?:https?:)?\/\/[^\s<>()[\]]+/gi, '').replace(/[\[\]<>`]/g, '').trim();
+  if (!excerpt) return null;
+  const contact = policy.query === 'فایل را ندیدم' || entry.links?.some(link => link.url === CONTACT_URL);
+  return excerpt + '\n\n[پاسخ رسمی در پرسش‌های متداول](' + url + ')'
+    + (contact ? '\n[تماس با پشتیبانی](' + CONTACT_URL + ')' : '');
 }
 
 function withPublicFaqTopic(state, calls) {
@@ -133,6 +237,7 @@ function withPublicFaqTopic(state, calls) {
 function requiredSource(state, text = state.chatInput, followup = true) {
   const q = replyText(text);
   if (customDesignIntent(q)) return 'faq';
+  if (productDeliveryTarget(state, text, followup) || /این (?:ماکت|محصول|طرح|فایل)/.test(q) && /(?:ارسال|تحویل|پستی|فیزیکی|دانلودی)/.test(q)) return 'products';
   if (/ارسال|تحویل|مرسوله|پست(?: |$)/.test(q)
     && /خرید|خریدم|بخر|سفارش|پرداخت|کجا|چطور|چگونه|چه (?:روز|وقت|زمان)|(?:^| )کی(?: |[؟?]|$)/.test(q)) return 'faq';
   if (/این (?:ماکت|محصول|طرح|فایل)/.test(q) && /جنس|متریال|مواد|ساخت.*(?:از|با)|فرمت|دانلودی|فیزیکی/.test(q)) return 'products';
@@ -144,13 +249,7 @@ function requiredSource(state, text = state.chatInput, followup = true) {
   if (/ثبت نام|حساب کاربری|خرید مهمان|بدون حساب|(?:ایمیل|ای میل|email).*(?:ندار|خرید|اجبار|لازم|الزام)|(?:بدون|خرید|اجبار).*(?:ایمیل|ای میل|email)|آموزش.*(?:خرید|پرداخت)|(?:خرید|پرداخت).*آموزش/.test(q)) return 'faq';
   if (/https:\/\/gpante\.com\/product\//.test(q)
     || /قیمت/.test(q) && /طرح|محصول|باکس|جعبه|استند|ماکت|فایل/.test(q)) return 'products';
-  const faqTopic = publicFaqTopic(q);
-  if (faqTopic === 'تحویل فایل' && followup && /^(?:آیا )?(?:ارسال پستی (?:دارید|دارین|داری)|ارسالتون (?:پستیه|پستی است)|(?:با )?پست (?:ارسال می ?کنید|می ?فرستید))[؟?!\.]*$/.test(q)) {
-    const current = state.messages?.findLastIndex(message => message.role === 'user');
-    const prior = current > 0 ? state.messages[current - 1] : null;
-    if (prior?.role === 'assistant' && /https:\/\/gpante\.com\/product\//.test(prior.content)) return null;
-  }
-  if (faqTopic) return 'faq';
+  if (publicFaqTopic(q)) return 'faq';
   if (/خرید|خریدم|پرداخت/.test(q) && /شامل.*(?:ماکت آماده|کالای فیزیکی|مواد اولیه|فایل (?:طراحی )?(?:دانلودی|قابل دانلود|دیجیتال))/.test(q)
     || /خریدم|(?:خرید|پرداخت) کرد(?:م|ه ام)|(?:بعد|پس) از (?:خرید|پرداخت)/.test(q)
       && /(?:چی|چه چیزی).*(?:دریافت|تحویل)/.test(q)) return 'faq';
@@ -317,8 +416,14 @@ function groundingError(state, output) {
   const evidence = state.evidence || [];
   const required = requiredSource(state);
   const relevant = sourceEvidence(evidence, required);
+  const privateReply = privateOrderReply(state);
+  if (privateReply) return output === privateReply ? null : 'private_order_status';
   if (required && !relevant.some(e => e.status !== 'invalid_query')) return 'source_required';
   const abstains = limitationOnly(output);
+  const target = productDeliveryTarget(state);
+  if (target && !abstains && !verifiedDeliveryProduct(state, target)) return 'product_delivery_required';
+  const deliveryReply = verifiedProductDeliveryReply(state);
+  if (deliveryReply && !abstains && output !== deliveryReply) return 'product_delivery_required';
   const results = evidence.filter(e => e.ok).flatMap(e => e.results || []);
   const allowed = new Set(results.flatMap(r => [r.url, ...(r.links || []).map(l => l.url)]));
   const links = [...output.matchAll(/(?:https:\/\/|tel:)[^\s<>()[\]]+/g)];
@@ -346,6 +451,10 @@ function groundingError(state, output) {
     && !/فروشگاه|پانته|gpante|این (?:سایت|محصول|طرح|فایل|دوره|مقاله|صفحه)|سفارش|محصول|سازگاری|رایگان|قیمت|هزینه|الزام|اجبار|حساب|ثبت نام|ایمیل|تلفن|همراه|پرداخت|خرید/.test(replyText(output));
   if (required && !relevant.some(e => e.ok && e.results?.length) && !abstains
     && !(required === 'faq' && !/خرید|ایمیل|تلفن|همراه|حساب|ثبت.?نام|پرداخت/.test(replyText(state.chatInput)) && generalGuidance)) return 'source_unavailable';
+  if (policyFaqSelection(state) && !abstains) {
+    const approved = verifiedFaqReply(state);
+    if (!approved || output !== approved) return 'faq_claim_unverified';
+  }
   const question = replyText(state.chatInput);
   // “Complete/step-by-step course” can describe a resource to recommend, not steps to explain.
   const introduction = /دوره|آموزش|منبع|مقاله/.test(question)
@@ -402,18 +511,118 @@ function groundingError(state, output) {
       if (!item.price || currency !== unit || decimalValue(p[1], p[2] === 'هزار' ? 3 : p[2] === 'میلیون' ? 6 : 0) !== decimalValue(item.price.amount)) return 'price_mismatch';
     }
     if (freeClaim && (!item.price || decimalValue(item.price.amount) !== '0')) return 'price_mismatch';
+    const formats = text => text.match(/(?:\bcdr|کورل)(?:[\s\p{P}]*(?:(?:version|v|نسخه\p{M}*)[\s\p{P}]*)?\d+)?(?![a-z0-9])|\b(?:dxf|svg|pdf|ai|eps)\b/gu) || [];
+    const materials = text => text.match(/\bmdf\b|ام دی اف|پلکسی|چوب|مقوا/g) || [];
+    const mismatch = (taxonomy, values) => {
+      const terms = item.attributes.filter(a => a.taxonomy === taxonomy).flatMap(a => a.terms);
+      return values.some(value => !terms.some(term => attributeMatches(taxonomy, term, value)));
+    };
     for (const row of section.split('\n')) {
       const cells = row.split('|').map(c => replyText(c.replace(/\*/g, ''))).filter(Boolean);
-      if (cells.length !== 2 || /ذکر نشده|نامشخص/.test(cells[1])) continue;
-      const taxonomy = { فرمت: 'pa_file-format', ضخامت: 'pa_thickness', متریال: 'pa_materials-required', جنس: 'pa_materials-required' }[cells[0]];
-      if (!taxonomy) continue;
-      const terms = item.attributes.filter(a => a.taxonomy === taxonomy).flatMap(a => a.terms);
-      const values = taxonomy === 'pa_file-format' ? cells[1].match(/(?:\bcdr|کورل)(?:[\s\p{P}]*(?:(?:version|v|نسخه\p{M}*)[\s\p{P}]*)?\d+)?(?![a-z0-9])|\b(?:dxf|svg|pdf|ai|eps)\b/gu)
-        : taxonomy === 'pa_thickness' ? cells[1].match(/\d+(?:[.,-]\d+)?/g) : cells[1].match(/mdf|ام دی اف|پلکسی|چوب|مقوا/g);
-      if (!terms.length || (values || [cells[1]]).some(v => !terms.some(t => attributeMatches(taxonomy, t, v)))) return 'attribute_mismatch';
+      if (cells.length === 2) {
+        if (/ذکر نشده|نامشخص/.test(cells[1])) continue;
+        const taxonomy = { فرمت: 'pa_file-format', ضخامت: 'pa_thickness', متریال: 'pa_materials-required', جنس: 'pa_materials-required' }[cells[0]];
+        if (!taxonomy) continue;
+        const values = taxonomy === 'pa_file-format' ? formats(cells[1]) : taxonomy === 'pa_thickness'
+          ? cells[1].match(/\d+(?:[.,-]\d+)?/g) || [] : materials(cells[1]);
+        if (mismatch(taxonomy, values.length ? values : [cells[1]])) return 'attribute_mismatch';
+      } else {
+        const prose = replyText(row.replace(/\[[^\]\n]*\]\([^)]*\)|https:\/\/[^\s<>()[\]]+/g, '').replace(/[*`]/g, ''));
+        if (/^(?:#{1,6}\s|\s*\*\*.+\*\*\s*$)/.test(row) || prose === replyText(item.name)) continue;
+        // A catalog title such as “دوره کورل” is a name, not a file-format assertion.
+        const claims = prose.replace(replyText(item.name), ' ');
+        const claimedFormats = formats(claims).filter(value => !value.startsWith('کورل') || /فرمت|پسوند|فایل/.test(claims));
+        const thickness = [...claims.matchAll(/(\d+(?:[.,-]\d+)?)\s*(?:میلی\s*متر|میلی|میل|mm)(?![\p{L}\p{N}])/gu)].map(match => match[1]);
+        if (mismatch('pa_file-format', claimedFormats) || mismatch('pa_thickness', thickness)
+          || /متریال|جنس|مناسب|سازگار|ساخت|برش/.test(claims) && mismatch('pa_materials-required', materials(claims))) return 'attribute_mismatch';
+      }
     }
   }
   return null;
+}
+
+function persianNumber(text) {
+  return text.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[digit]).replace('.', '٫');
+}
+
+function verifiedPrice(item) {
+  const display = price => {
+    const amount = decimalValue(price?.amount);
+    const currency = priceUnit(price?.currency ?? '');
+    if (amount === null || !/^[A-Z]{2,12}$/.test(currency)) return null;
+    const [whole, fraction] = amount.split('.');
+    const unit = { IRT: 'تومان', IRR: 'ریال', USD: 'دلار' }[currency] || currency;
+    return persianNumber(whole.replace(/\B(?=(\d{3})+(?!\d))/g, '٬') + (fraction ? '.' + fraction : '')) + ' ' + unit;
+  };
+  if (item.type === 'variable') {
+    const { min, max } = item.priceRange || {};
+    const start = display(min), end = display(max);
+    if (!start || !end || priceUnit(min.currency) !== priceUnit(max.currency)) return null;
+    if (start !== end) return `از ${start} تا ${end}`;
+    return decimalValue(min.amount) === '0' ? 'رایگان' : start;
+  }
+  const amount = display(item.price);
+  return amount && decimalValue(item.price.amount) === '0' ? 'رایگان' : amount;
+}
+
+function productCard(item, question) {
+  const plain = text => String(text ?? '').replace(/(?:https?:)?\/\/\S+/gi, '').replace(/[\r\n\[\]()*_`<>|]/g, ' ').replace(/\s+/g, ' ').trim();
+  const title = plain(item.name).slice(0, 240) || 'محصول';
+  const price = verifiedPrice(item);
+  const rows = [];
+  if (price) rows.push(['قیمت', price]);
+  for (const [label, taxonomy] of [['فرمت', 'pa_file-format'], ['ضخامت', 'pa_thickness'], ['متریال', 'pa_materials-required']]) {
+    const terms = item.attributes.filter(a => a.taxonomy === taxonomy).flatMap(a => a.terms);
+    const values = [...new Set(terms.map(term => {
+      const name = plain(term.name).slice(0, 65);
+      const millimeters = taxonomy === 'pa_thickness' && replyText(name).match(/^(\d+(?:\.\d+)?)(?:\s*(?:mm|میل|میلی\s*متر))?$/);
+      return millimeters ? `${persianNumber(millimeters[1])} میلی‌متر` : name;
+    }).filter(Boolean))];
+    if (values.length) rows.push([label, values.slice(0, 5).join('، ') + (values.length > 5 ? '، …' : '')]);
+  }
+  if (typeof item.inStock === 'boolean') rows.push(['موجودی', item.inStock ? 'موجود' : 'ناموجود']);
+  const lines = [`**${title}**`];
+  if (item.virtual === true && item.downloadable === true) lines.push('این محصول فایل طراحی قابل دانلود است و کالای فیزیکی ارسال نمی‌شود.');
+  else if (/ارسال|تحویل|پست|دانلودی|فیزیکی|ماکت آماده/.test(question)) {
+    const kind = typeof item.virtual === 'boolean' && typeof item.downloadable === 'boolean'
+      ? `نوع ثبت‌شدهٔ محصول: ${item.virtual ? 'مجازی' : 'غیرمجازی'}، ${item.downloadable ? 'با فایل قابل دانلود' : 'بدون فایل قابل دانلود'}.`
+      : 'نوع تحویل در اطلاعات محصول مشخص نیست.';
+    lines.push(kind);
+  }
+  if (rows.length >= 2) lines.push('| ویژگی | مشخصات |', '| --- | --- |', ...rows.map(([key, value]) => `| ${key} | ${value} |`));
+  else if (rows.length) lines.push(rows[0].join(': '));
+  if (!price && /قیمت|مبلغ|هزینه|چند تومان|ارزان/.test(question)) lines.push('قیمت فعلی تأیید نشد. قیمت را در صفحهٔ محصول بررسی کنید.');
+  lines.push(`[مشاهدهٔ محصول](${item.url})`);
+  return { text: lines.join('\n'), hasPrice: Boolean(price) };
+}
+
+function verifiedProductReply(state, output, error) {
+  if (error && !['unverified_price', 'price_mismatch', 'attribute_mismatch', 'product_type_required'].includes(error)) return null;
+  const reads = (state.evidence || []).filter(e => e.ok && (['Product_Search', 'Product_Details'].includes(e.name)
+    || e.name === 'Knowledge_Search' && e.source === 'site'));
+  const items = new Map(reads.flatMap(e => (e.results || []).filter(item => typeof item.url === 'string'
+    && item.url.startsWith('https://gpante.com/product/') && safeReplyLink(item.url) && Array.isArray(item.attributes)
+    && typeof item.name === 'string').map(item => [item.url, item])));
+  if (!items.size) return null;
+  const blocks = output.split(/\n\s*\n/).map(block => ({
+    block, links: [...new Set(block.match(/https:\/\/[^\s<>()[\]]+/g) || [])],
+  }));
+  const links = [...new Set(blocks.flatMap(block => block.links.filter(url => url.startsWith('https://gpante.com/product/'))))];
+  if (!links.length || links.some(url => !items.has(url))) return null;
+  const supporting = blocks.filter(b => b.links.some(url => !items.has(url)));
+  // An ambiguous mixed section cannot assign its claims to either source safely.
+  if (supporting.some(b => b.links.some(url => items.has(url)))) return null;
+  const question = replyText(state.chatInput);
+  const cards = links.slice(0, 3).map(url => productCard(items.get(url), question));
+  let text = cards.map(card => card.text).join('\n\n');
+  if (reads.some(e => e.coverage?.complete === false || e.status === 'incomplete_source')) text = 'پوشش جست‌وجو کامل نیست.\n\n' + text;
+  if (supporting.length) {
+    text += '\n\n' + supporting.map(b => b.block).join('\n\n');
+    if (groundingError(state, text)) return null;
+  }
+  if (text.length > 8000) return null;
+  const priceRequested = /قیمت|مبلغ|هزینه|چند تومان|ارزان/.test(question) || ['unverified_price', 'price_mismatch'].includes(error);
+  return { output: text, ...(priceRequested && cards.some(card => !card.hasPrice) ? { fallbackReason: 'unverified_price' } : {}) };
 }
 
 function designReferral(state, output) {
@@ -458,6 +667,8 @@ const TOOLS = [
 function modelRequest(state, system) {
   if (state.done || state.callIndex >= 4) return { ...state, ...failure('iteration_limit') };
   if (state.pendingTool) return { ...state, ...failure('tool_sequence') };
+  const approved = privateOrderReply(state) || verifiedFaqReply(state) || verifiedProductDeliveryReply(state);
+  if (approved) return completeReply(state, approved);
   const body = { model: 'deepseek-flash', thinking: { type: 'disabled' }, stream: false,
     max_tokens: 1536, temperature: 0.2,
     messages: [{ role: 'system', content: system }, ...state.messages], tools: TOOLS,
@@ -524,14 +735,20 @@ function modelResult(state, response) {
   if (choice.finish_reason === 'stop' && typeof message.content === 'string' && message.content.trim() && !message.tool_calls?.length) {
     const output = finish({ output: message.content });
     const error = groundingError(state, output);
+    const productReply = verifiedProductReply(state, output, error);
+    if (productReply) {
+      const { fallbackReason } = productReply;
+      return completeReply(fallbackReason ? { ...next, fallbackReason } : next, designReferral(state, productReply.output));
+    }
     if (error) {
-      // Fresh tool results clear the previous correction reason. Stop repeating a failed correction against the same evidence.
-      const repeated = state.groundingError === error
-        && ['source_unavailable', 'reference_required', 'source_read_failed', 'source_incomplete'].includes(error);
+      // Re-reading identical results still leaves the same evidence for the correction.
+      const evidenceCount = new Set((state.evidence || []).map(result => JSON.stringify(result))).size;
+      const repeated = state.groundingError === error && state.correctionEvidenceCount === evidenceCount;
       if (repeated || state.callIndex >= 4 || error === 'source_required' && state.toolCount >= 3) {
         return completeReply({ ...next, groundingError: error, fallbackReason: error }, groundingFallback(state, error));
       }
-      return { ...next, done: false, toolsPending: false, groundingError: error, messages: [...state.messages, { role: 'system', content: 'پاسخ هنوز قابل ارسال نیست: ' + error + '. منبع مناسب همین نوبت را بخوان یا پاسخ را اصلاح کن. فقط لینک‌های بازیابی‌شده و قیمت/ویژگی همان محصول را بیاور؛ اگر اطلاعات کافی نیست، صریح اعلام کن. خطای خواندن منبع را با اعلام عدم دسترسی بیان کن، نه نبود نتیجه. متن ردشده را تکرار نکن.' }] };
+      return { ...next, done: false, toolsPending: false, groundingError: error, correctionEvidenceCount: evidenceCount,
+        messages: [...state.messages, { role: 'system', content: 'پاسخ هنوز قابل ارسال نیست: ' + error + '. منبع مناسب همین نوبت را بخوان یا پاسخ را اصلاح کن. فقط لینک‌های بازیابی‌شده و قیمت/ویژگی همان محصول را بیاور؛ اگر اطلاعات کافی نیست، صریح اعلام کن. خطای خواندن منبع را با اعلام عدم دسترسی بیان کن، نه نبود نتیجه. متن ردشده را تکرار نکن.' }] };
     }
     return completeReply(next, designReferral(state, output));
   }

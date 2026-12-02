@@ -84,6 +84,7 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
             'hasMore' => count($filtered) > $page * 20, 'page' => $page, 'windowDays' => 7);
         $mode = get_option('gptest_menu_diagnostics_mode');
         if ($mode === 'cost_tracking') {
+            $body['summary'] += array('fulfilled' => 63, 'fallbacks' => 2, 'replyOutcomeUnknown' => 0);
             $body['budget'] = array_replace($body['budget'], array('budgetLimitEnabled' => false,
                 'monthlyBudgetNano' => null, 'settledNano' => 3123456789, 'usedNano' => 3443456789));
             $body['readiness']['remainingNano'] = null;

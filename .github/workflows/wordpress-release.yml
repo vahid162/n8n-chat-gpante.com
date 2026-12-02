@@ -177,6 +177,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -c 'SET ROLE gpante_chat_app' -f sql/010-cost-accounting.sql
           psql -v ON_ERROR_STOP=1 -f tests/cost-accounting-database.sql
           python3 tests/money-concurrency.py --direct --database gpante_chat_archive_test --user postgres --cost-only
+          psql -v ON_ERROR_STOP=1 -c 'SET ROLE gpante_chat_app' -f sql/011-reply-outcomes.sql
+          psql -v ON_ERROR_STOP=1 -f tests/reply-outcomes-database.sql
 
   publish:
     needs: [verify, archive-database, native-wordpress]

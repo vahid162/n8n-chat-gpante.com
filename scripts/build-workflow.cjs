@@ -20,7 +20,7 @@ function build() {
   const chat = library('src/chat.cjs');
   const catalog = library('src/catalog.cjs');
   const diagnostics = library('src/diagnostics.cjs');
-  const revision = { workflowVersion: '1.11.1', sourceRevision: createHash('sha256')
+  const revision = { workflowVersion: '1.12.0', sourceRevision: createHash('sha256')
     .update(['src/chat.cjs', 'src/catalog.cjs', 'src/diagnostics.cjs', 'src/system-message.txt', 'scripts/build-workflow.cjs'].map(read).join('\n')).digest('hex') };
   const code = (name, source) => node(name, 'n8n-nodes-base.code', 2, { jsCode: source }, [0, 0]);
   const pg = (name, query, replacement) => node(name, 'n8n-nodes-base.postgres', 2.6,
@@ -36,10 +36,10 @@ function build() {
     code('Apply Admission', chat + "\nreturn [{json: admitted($('Validate Trusted Input').first().json,$input.first().json.result)}];"),
     gate('Action Is Complete', 'done', [0, 0]),
     code('Finalize Request', diagnostics + `\nconst state=$input.first().json;\nconst recorded=state.success && /^[a-z_]{1,55}$/.test(state.fallbackReason || '')\n  ? appendDiagnostic(state,{event:'rejection',code:'fallback_'+state.fallbackReason}) : state;\nreturn [{json:appendDiagnostic(recorded,executionDiagnostic(recorded,${JSON.stringify(revision)}))}];`),
-    pg('Finish Request', 'SELECT gpante_chat.finish_v4($1::text,$2::text,$3::text,$4::text,$5::jsonb) AS result', '={{ [$json.requestId,$json.success ? $json.output : null,$json.success ? "success" : "error",$json.response?.error?.code || null,JSON.stringify($json.diagnostics || [])] }}'),
+    pg('Finish Request', 'SELECT gpante_chat.finish_v5($1::text,$2::text,$3::text,$4::text,$5::jsonb,$6::boolean) AS result', '={{ [$json.requestId,$json.success ? $json.output : null,$json.success ? "success" : "error",$json.response?.error?.code || null,JSON.stringify($json.diagnostics || []),Boolean($json.success && $json.fallbackReason)] }}'),
     code('Apply Persistence', chat + "\nconst state=$('Finalize Request').first().json; return [{json: state.success && $input.first().json.result?.saved !== true ? failure('persistence_unavailable') : state}];"),
     node('Return Chat Reply', 'n8n-nodes-base.respondToWebhook', 1.5, { respondWith: 'json', responseBody: '={{ $json.response }}', options: { responseCode: '={{ $json.status || 503 }}', responseHeaders: { entries: [{ name: 'Cache-Control', value: 'no-store, private' }, { name: 'Retry-After', value: '={{ String($json.retryAfter || 0) }}' }] } } }, [0, 0]),
-    node('Release Notes', 'n8n-nodes-base.stickyNote', 1, { content: '## gpante.com — AI Support\nنسخهٔ ۱٫۱۱٫۱ — پیش‌نویس احراز هویت‌شده\n\nمحاسبه و گزارش هزینه در ماه تقویمی UTC، بدون سقف ماهانه پس از migration 010.\nرزرو حسابداری هر فراخوانی: ۰٫۳۲ دلار؛ تسویه بر اساس usage.\nحداکثر ۴ تماس مدل، ۳ ابزار ترتیبی و ۲ گفتگوی هم‌زمان.\nآرشیو مدیریتی مستقل ۳۰روزه؛ سیاست تاریخچه ۳، ۷، ۱۵ یا ۳۰ روز. حذف کاربر فقط دسترسی/زمینه را می‌بندد.\nمسیر FAQ برای پرسش عمومی خرید و تحویل دقیق‌تر است. درخواست ابزار معتبرِ بیش‌ازظرفیت بعد از تسویه، پاسخ جایگزین دریافت می‌کند.', height: 330, width: 540 }, [0, 400])
+    node('Release Notes', 'n8n-nodes-base.stickyNote', 1, { content: '## gpante.com — AI Support\nنسخهٔ ۱٫۱۲٫۰ — پیش‌نویس احراز هویت‌شده\n\nمحاسبه و گزارش هزینه در ماه تقویمی UTC، بدون سقف ماهانه پس از migration 010.\nرزرو حسابداری هر فراخوانی: ۰٫۳۲ دلار؛ تسویه بر اساس usage.\nحداکثر ۴ تماس مدل، ۳ ابزار ترتیبی و ۲ گفتگوی هم‌زمان.\nآرشیو مدیریتی مستقل ۳۰روزه؛ سیاست تاریخچه ۳، ۷، ۱۵ یا ۳۰ روز. حذف کاربر فقط دسترسی/زمینه را می‌بندد.\nپاسخ قطعی از FAQ تأییدشده یا مشخصات محصول از ووکامرس می‌آید. گزارش پاسخ جایگزین در migration 011 جداگانه ثبت می‌شود.', height: 330, width: 540 }, [0, 400])
   ];
   const connections = {};
   const link = (from, to, branch = 0) => {
@@ -50,7 +50,10 @@ function build() {
   link('Chat Entry', 'Validate Trusted Input'); link('Validate Trusted Input', 'Input Is Valid');
   link('Input Is Valid', 'Admit Request'); link('Input Is Valid', 'Return Chat Reply', 1);
   link('Admit Request', 'Apply Admission'); link('Apply Admission', 'Action Is Complete');
-  link('Action Is Complete', 'Return Chat Reply'); link('Action Is Complete', 'Prepare Model 1', 1);
+  link('Action Is Complete', 'Return Chat Reply'); link('Action Is Complete', 'Plan Approved FAQ', 1);
+  link('Plan Approved FAQ', 'Read FAQ Without Model');
+  link('Read FAQ Without Model', 'Read Public Source FAQ'); link('Read FAQ Without Model', 'Prepare Model 1', 1);
+  link('Read Public Source FAQ', 'Finish Approved FAQ'); link('Finish Approved FAQ', 'Finalize Request');
   link('Finalize Request', 'Finish Request'); link('Finish Request', 'Apply Persistence'); link('Apply Persistence', 'Return Chat Reply');
   for (let i = 1; i <= 4; i++) {
     const n = suffix => `${suffix} ${i}`;
@@ -87,6 +90,22 @@ function build() {
     link(n('Record Tool Facts'), n('Tools Remain')); link(n('Record Tool Error'), n('Tools Remain'));
     link(n('Tools Remain'), n('Prepare Tool')); link(n('Tools Remain'), `Prepare Model ${i + 1}`, 1);
   }
+  nodes.push(
+    code('Plan Approved FAQ', catalog + '\n' + chat + `\nconst state=$input.first().json; const topic=policyFaqSelection(state);
+if (!topic || privateOrderReply(state)) return [{json:state}];
+const args=JSON.stringify({source:'faq',search:topic.query});
+const pendingTool={id:'approved_faq',type:'function',function:{name:'Knowledge_Search',arguments:args}};
+return [{json:{...state,faqPrefetch:true,toolCount:1,pendingTool,toolRequest:prepare('knowledge',args)}}];`),
+    gate('Read FAQ Without Model', 'faqPrefetch', [0, 0]),
+    http('Read Public Source FAQ', { method: 'GET', url: '={{ $json.toolRequest.url }}', sendQuery: true, specifyQuery: 'json', jsonQuery: '={{ JSON.stringify($json.toolRequest.qs) }}' }, 10000),
+    code('Finish Approved FAQ', catalog + '\n' + chat + '\n' + diagnostics + `\nconst state={...$('Plan Approved FAQ').first().json};
+const facts=shape(state.toolRequest.context,$input.first().json); delete state.toolRequest;
+const next=appendDiagnostic(toolResult(state,facts),toolDiagnostic(state,facts));
+const output=verifiedFaqReply(next);
+if (output) return [{json:completeReply(next,output)}];
+const reason=facts.ok?'source_unavailable':'source_read_failed';
+return [{json:completeReply({...next,fallbackReason:reason},groundingFallback(next,reason))}];`)
+  );
   // Model rounds are static; each tool queue shrinks within the three-tool request cap.
   nodes.filter(n => !n.name.startsWith('Tools Remain ')).forEach((n, index) => { if (n.type !== 'n8n-nodes-base.stickyNote') n.position = [Math.floor(index / 8) * 1800 + (index % 8) * 220, Math.floor(index / 8) * 320]; });
   nodes.filter(n => n.name.startsWith('Tools Remain ')).forEach(n => {
@@ -94,7 +113,7 @@ function build() {
     n.position = [position[0] + 220, position[1] + 140];
   });
   return { name: 'gpante.com — AI Support — Main', active: false,
-    description: 'نسخهٔ ۱٫۱۱٫۱: مسیر دقیق‌تر FAQ برای خرید و تحویل، و پاسخ جایگزین برای درخواست معتبر ابزار بیش‌ازظرفیت. سه ابزار/چهار تماس، محاسبهٔ هزینه بدون سقف و آرشیو ۳۰روزه حفظ می‌شوند.',
+    description: 'نسخهٔ ۱٫۱۲٫۰: پاسخ تأییدشدهٔ FAQ، نمایش دادهٔ معتبر محصول، توقف اصلاح تکراری و شمارش پاسخ جایگزین. سه ابزار، چهار تماس و ثبت هزینه بدون سقف حفظ می‌شوند.',
     nodes, connections, settings: { executionOrder: 'v1', timezone: 'Asia/Tehran', executionTimeout: 150,
       saveDataSuccessExecution: 'none', saveDataErrorExecution: 'none', saveManualExecutions: false, callerPolicy: 'workflowsFromSameOwner' } };
 }

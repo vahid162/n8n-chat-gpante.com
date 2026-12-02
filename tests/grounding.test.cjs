@@ -7,6 +7,8 @@ const product = { id: 1, name: 'باکس', url: 'https://gpante.com/product/box/
     { taxonomy: 'pa_thickness', terms: [{ name: '2.7', slug: '2.7' }] },
     { taxonomy: 'pa_materials-required', terms: [{ name: 'MDF', slug: 'mdf' }] }] };
 const faq = { id: 'faq-email', url: 'https://gpante.com/faq-ai/#faq-email', links: [] };
+const approvedFaq = (id, excerpt) => ({ id, kind: 'faq', excerpt, truncated: false, links: [],
+  url: 'https://gpante.com/faq-ai/' + (id.startsWith('faq-') ? '#' + id : '') });
 const facts = (source, results = [faq]) => ({ name: 'Knowledge_Search', source, ok: true, results });
 const state = (chatInput, evidence = []) => ({ chatInput, messages: [{ role: 'user', content: chatInput }], callIndex: 1, toolCount: evidence.length, evidence });
 
@@ -64,30 +66,26 @@ test('clear purchase and public delivery use proven first-page FAQ terms without
   const followup = 'آیا با پست ارسال می‌کنید؟';
   const context = { ...state(followup), messages: [{ role: 'user', content: 'محصول باکس هدیه را نشان بده' },
     { role: 'assistant', content: `این گزینه را ببینید: [باکس](${product.url})` }, { role: 'user', content: followup }] };
-  assert.equal(requiredSource(context), null);
+  assert.equal(requiredSource(context), 'products');
   assert.equal(search(run(context, [request('related', 'ارسال باکس هدیه')]).pendingTool), 'ارسال باکس هدیه');
 });
 
 test('generic order instructions do not add the custom designer contact and FAQ misses can offer the FAQ page', () => {
   const question = 'راهنمای سفارش طرح';
-  const s = state(question, [facts('faq', [faq])]);
-  const r = modelResult(s, { statusCode: 200, body: { usage: { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10 },
-    choices: [{ finish_reason: 'stop', message: { content: '[راهنما](' + faq.url + ')' } }] } });
+  const entry = approvedFaq('faq-order-process', 'محصول را به سبد خرید اضافه کنید.');
+  const r = modelRequest(state(question, [facts('faq', [entry])]), 'system');
   assert.equal(r.success, true);
+  assert.match(r.response.output, /faq-order-process/);
   assert(!r.response.output.includes('tel:'));
   assert.equal(groundingError(state(question, [facts('faq', [])]), 'پاسخ مرتبطی پیدا نکردم.\n[پرسش‌های متداول](https://gpante.com/faq-ai/)'), null);
 });
 
 test('practical design purchase and download guidance requires current FAQ evidence', () => {
-  const questions = ['آیا خرید طرح، شامل ماکت آماده است؟', 'بعد از خرید چی دریافت می‌کنم؟',
-    'پس از پرداخت چه چیزی دریافت می‌کنم؟', 'خریدم؛ چه چیزی دریافت می‌کنم؟',
-    'خرید کردم، چی دریافت می‌کنم؟',
-    'بعد از خرید فایل از کجا دانلود کنم؟', 'فایل خریدم از کجا دانلودش کنم؟',
+  const questions = ['بعد از خرید فایل از کجا دانلود کنم؟', 'فایل خریدم از کجا دانلودش کنم؟',
     'فایل خریداری‌شده را از کجا دانلود کنم؟', 'می‌خوام فایل خریدم رو دانلود کنم، چطور؟',
-    'پرداخت کردم ولی لینک دانلود نیومده', 'با پست ارسال می‌کنید یا فایل تحویل می‌دهید؟',
     'دوره کورل خریدم؛ فایل را از کجا دانلود کنم؟',
     'خرید فایل CDR شامل ماکت آماده است؟', 'خرید فایل DXF شامل کالای فیزیکی است؟',
-    'طرح را از کجا دانلود کنم؟', 'طرح را چطور بخرم؟', 'این محصول را بخرم ماکت آماده ارسال می‌شود؟'];
+    'طرح را از کجا دانلود کنم؟'];
   const delivery = { id: 'faq-design-delivery', url: 'https://gpante.com/faq-ai/#faq-design-delivery', links: [] };
   for (const question of questions) {
     assert.equal(requiredSource(state(question)), 'faq', question);
@@ -95,7 +93,7 @@ test('practical design purchase and download guidance requires current FAQ evide
     assert.equal(groundingError(state(question, [facts('products', [product])]), 'خرید شامل فایل طراحی قابل دانلود است.'), 'source_required', question);
     assert.equal(groundingError(state(question, [facts('faq', [delivery])]), 'راهنمای تحویل فایل.\n[راهنما](' + delivery.url + ')'), null, question);
   }
-  for (const question of ['این محصول فیزیکی است یا دانلودی؟', 'جنس این محصول چیست؟',
+  for (const question of ['این محصول را بخرم ماکت آماده ارسال می‌شود؟', 'این محصول فیزیکی است یا دانلودی؟', 'جنس این محصول چیست؟',
     'قیمت طرح ماکت چقدر است؟', 'چطور قیمت طرح را قبل از خرید ببینم؟',
     'قیمت خرید طرح شامل هزینه فایل هم هست؟', 'طرح رایگان گل برای دانلود دارید؟',
     'طرح رایگان برای دانلود از کجا پیدا کنم؟', 'طرح پستچی دارید؟']) {
@@ -111,9 +109,79 @@ test('practical design purchase and download guidance requires current FAQ evide
   }
   assert.equal(requiredSource(state('خرید این طرح شامل چه متریالی است؟')), 'products');
   assert.equal(requiredSource(state('متن قوانین خرید و دانلود و بازپرداخت را بگو')), 'guides');
-  const privateStatus = state('سفارش من با پست ارسال شده؟', [facts('faq', [delivery])]);
-  assert.equal(requiredSource(privateStatus), 'faq');
-  assert.equal(groundingError(privateStatus, 'به وضعیت سفارش شما دسترسی ندارم.'), null);
+});
+
+test('known public policies use the matching current FAQ text and reject contradictory or unrelated citations', () => {
+  const order = approvedFaq('faq-order-process', 'محصول را به سبد خرید اضافه کنید.');
+  const delivery = approvedFaq('elementor-55836bfc', 'فایل طراحی قابل دانلود را دریافت می‌کنید. کالای فیزیکی ارسال نمی‌شود.');
+  const email = approvedFaq('faq-order-no-email', 'در مسیر معمول خرید، ایمیل اختیاری است.');
+  const missing = approvedFaq('faq-order-missing', 'بخش دانلود یا جزئیات سفارش را ببینید.');
+  for (const [q, entry, invented] of [
+    ['طرح را چطور بخرم؟', order, 'عکس کارت بانکی را بفرستید.'],
+    ['آیا ارسال پستی دارید؟', delivery, 'ماکت فیزیکی تا دو روز دیگر ارسال می‌شود.'],
+    ['آیا خرید طرح، شامل ماکت آماده است؟', delivery, 'ماکت فیزیکی ارسال می‌شود.'],
+    ['بعد از خرید چی دریافت می‌کنم؟', delivery, 'ماکت فیزیکی ارسال می‌شود.'],
+    ['ایمیل ندارم می‌توانم خرید کنم؟', email, 'ایمیل الزامی است.'],
+    ['پرداخت کردم ولی لینک دانلود نیومده', missing, 'پرداخت شما ناموفق بود.'],
+  ]) {
+    const s = state(q, [facts('faq', [entry])]);
+    assert.equal(requiredSource(s), 'faq', q);
+    const wrong = invented + ' [راهنما](' + entry.url + ')';
+    assert.equal(groundingError(s, wrong), 'faq_claim_unverified', q);
+    assert.equal(groundingError(state(q, [facts('faq', [faq])]), invented + ' [راهنما](' + faq.url + ')'), 'faq_claim_unverified', q);
+    const verified = modelRequest(s, 'system');
+    assert.equal(verified.success, true, q);
+    assert.equal(verified.body, undefined);
+    assert.match(verified.response.output, /پاسخ رسمی در پرسش‌های متداول/);
+    assert(verified.response.output.startsWith(entry.excerpt), q);
+  }
+});
+
+test('a private order status links public account/support without generating a status or reading an unrelated FAQ', () => {
+  for (const q of ['سفارش من کی می‌رسه؟', 'سفارشم با پست ارسال میشه؟', 'شماره سفارش ۱۲۳ چی شد؟', 'سفارش من پرداخت شده؟']) {
+    const s = state(q);
+    const answered = modelRequest(s, 'system');
+    assert.equal(answered.success, true, q);
+    assert.equal(answered.body, undefined);
+    assert.match(answered.response.output, /https:\/\/gpante\.com\/my-account\//);
+    assert.match(answered.response.output, /https:\/\/gpante\.com\/contact-us\//);
+    assert.doesNotMatch(answered.response.output, /۱۲۳|123|دو روز|ارسال شده/);
+    assert.equal(groundingError(s, 'سفارش شما تا دو روز دیگر می‌رسد.'), 'private_order_status');
+  }
+  const mixed = modelRequest(state('سفارش من کی می‌رسه و فرمت محصول چیست؟'), 'system');
+  assert.equal(mixed.success, true);
+  assert.match(mixed.response.output, /سؤال دیگر را در پیام جداگانه/);
+});
+
+test('checkout FAQ templates do not mask a second public question in the same turn', () => {
+  const checkout = [approvedFaq('faq-order-no-email', 'در مسیر معمول خرید، ایمیل اختیاری است.'),
+    approvedFaq('faq-order-login', 'خرید مهمان فعال است.'), approvedFaq('faq-order-missing', 'بخش دانلود یا جزئیات سفارش را ببینید.')];
+  for (const q of ['ایمیل ندارم می‌توانم خرید کنم و فرمت DXF دارد؟',
+    'خرید مهمان و نصب فایل را توضیح بده', 'بدون حساب می‌شود خرید کرد؟ برای نصب برنامه راهنما هم می‌خواهم.',
+    'پرداخت کردم ولی لینک دانلود نیومده و محصول قفسه دارین؟']) {
+    const r = modelRequest(state(q, [facts('faq', checkout)]), 'system');
+    assert.notEqual(r.done, true, q);
+    assert(r.body, q);
+  }
+});
+
+test('current WooCommerce evidence supplies exact product delivery in direct and contextual questions', () => {
+  const direct = 'ارسال این محصول بعد از خرید چطور است؟ ' + product.url;
+  const followup = 'آیا با پست ارسال می‌کنید؟';
+  const context = { ...state(followup), messages: [{ role: 'assistant', content: '[باکس](' + product.url + ')' }, { role: 'user', content: followup }] };
+  for (const s of [state(direct), context]) {
+    assert.equal(requiredSource(s), 'products');
+    assert.equal(groundingError(s, 'با پست ارسال خواهد شد.'), 'source_required');
+    const item = { ...product, virtual: true, downloadable: true };
+    const evidence = [{ name: 'Product_Details', ok: true, results: [item] }];
+    const answered = modelRequest({ ...s, evidence }, 'system');
+    assert.equal(answered.success, true);
+    assert.equal(answered.body, undefined);
+    assert.match(answered.response.output, /فایل طراحی قابل دانلود/);
+    assert(answered.response.output.includes(product.url));
+    const other = { ...s, evidence: [{ ...evidence[0], results: [{ ...item, url: 'https://gpante.com/product/other/' }] }] };
+    assert.equal(groundingError(other, 'با پست ارسال خواهد شد.'), 'product_delivery_required');
+  }
 });
 
 test('course syllabus and product package contents retain their own current-turn sources', () => {
@@ -150,8 +218,9 @@ test('a linked verified virtual download must be introduced as a downloadable de
     const result = modelResult({ ...s, callIndex: 4 }, { statusCode: 200, body: { usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
       choices: [{ finish_reason: 'stop', message: { content: reply } }] } });
     assert.equal(result.success, true);
-    assert.equal(result.fallbackReason, 'product_type_required');
-    assert(!result.response.output.includes(product.url));
+    assert.equal(result.success, true);
+    assert.match(result.response.output, /فایل طراحی قابل دانلود است و کالای فیزیکی ارسال نمی‌شود/);
+    assert(result.response.output.includes(product.url));
     assert(!result.response.output.includes(description));
   }
   assert.equal(groundingError(s, 'این محصول فایل طراحی قابل دانلود است و ماکت آماده ارسال نمی‌شود.\n' + link), null);
@@ -247,15 +316,16 @@ test('source requirements are narrow, preserve explicit intent, and use context 
 });
 
 test('factual answers require the right current-turn source; greeting needs no source', () => {
+  const q = 'چرا ایمیل در تسویه حساب پرسیده می‌شود؟';
   assert.equal(groundingError(state('سلام'), 'سلام؛ چطور کمک کنم؟'), null);
-  assert.equal(groundingError(state('ایمیل ندارم می‌توانم خرید کنم؟'), 'ایمیل الزامی است.'), 'source_required');
-  assert.equal(groundingError(state('ایمیل ندارم می‌توانم خرید کنم؟', [facts('guides')]), 'ایمیل الزامی است.'), 'source_required');
-  assert.equal(groundingError(state('ایمیل ندارم می‌توانم خرید کنم؟', [facts('faq')]), 'ایمیل اختیاری است. [مرجع](' + faq.url + ')'), null);
-  assert.equal(groundingError(state('ایمیل ندارم می‌توانم خرید کنم؟', [facts('faq')]), 'ایمیل اختیاری است.'), 'reference_required');
+  assert.equal(groundingError(state(q), 'ایمیل الزامی است.'), 'source_required');
+  assert.equal(groundingError(state(q, [facts('guides')]), 'ایمیل الزامی است.'), 'source_required');
+  assert.equal(groundingError(state(q, [facts('faq')]), 'ایمیل اختیاری است. [مرجع](' + faq.url + ')'), null);
+  assert.equal(groundingError(state(q, [facts('faq')]), 'ایمیل اختیاری است.'), 'reference_required');
 });
 
 test('citations must come from this turn, including exact FAQ anchors and design references', () => {
-  const s = state('ایمیل ندارم می‌توانم خرید کنم؟', [facts('faq')]);
+  const s = state('چرا ایمیل در تسویه حساب پرسیده می‌شود؟', [facts('faq')]);
   assert.equal(groundingError(s, '[مرجع](https://gpante.com/faq-ai/#faq-made-up)'), 'unverified_reference');
   assert.equal(groundingError(s, '[تلگرام](https://t.me/gpante_designer)'), 'unverified_reference');
   assert.equal(groundingError({ ...s, evidence: [facts('faq', [{ ...faq, links: [{ url: 'https://t.me/gpante_designer' }] }])] }, '[مرجع](' + faq.url + ') [تلگرام](https://t.me/gpante_designer)'), null);
@@ -272,6 +342,42 @@ test('product price and supported attributes are checked against the linked prod
   assert.equal(groundingError(s, reply('رایگان')), 'price_mismatch');
   for (const [from, to] of [['DXF', 'CDR'], ['۲٫۷ میلی‌متر', '۳ میلی‌متر'], ['MDF', 'پلکسی']]) assert.equal(groundingError(s, reply('۵۰٬۰۰۰ تومان').replace(from, to)), 'attribute_mismatch');
   assert.equal(groundingError(s, reply('۵۰٬۰۰۰ تومان').replace(product.url, 'https://gpante.com/product/invented/')), 'unverified_reference');
+  assert.equal(groundingError(s, 'این فایل CDR با ضخامت ۶ میلی‌متر برای پلکسی است.\n[محصول](' + product.url + ')'), 'attribute_mismatch');
+});
+
+test('product cards use only named verified picks, separate currencies and preserve a link when price is missing', () => {
+  const variable = { ...product, name: 'محصول متغیر', type: 'variable',
+    url: 'https://gpante.com/product/variable/', priceRange: { min: { amount: '0.00', currency: 'USD' }, max: { amount: '1200.50', currency: 'USD' } } };
+  const unknown = { ...product, id: 2, name: 'بدون قیمت', url: 'https://gpante.com/product/unknown/', price: null };
+  const incidental = { ...product, id: 3, url: 'https://gpante.com/product/incidental/' };
+  const s = state('قیمت این محصولات را بگو', [{ name: 'Product_Search', ok: true, source: 'products', results: [variable, unknown, incidental] }]);
+  const content = `اولی با CDR و ضخامت ۶ میلی‌متر ۷۵ دلار است.\n[محصول](${variable.url})\n\nاین یکی رایگان است.\n[محصول](${unknown.url})`;
+  const result = modelResult(s, { statusCode: 200, body: { usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+    choices: [{ finish_reason: 'stop', message: { content } }] } });
+  assert.equal(result.fallbackReason, 'unverified_price');
+  assert.match(result.output, /از ۰ دلار تا ۱٬۲۰۰٫۵ دلار/);
+  assert.match(result.output, /DXF/);
+  assert.match(result.output, /۲٫۷/);
+  assert.match(result.output, /قیمت فعلی تأیید نشد/);
+  assert(result.output.includes(variable.url));
+  assert(result.output.includes(unknown.url));
+  assert(!result.output.includes(incidental.url));
+  assert.doesNotMatch(result.output, /رایگان|CDR|۶ میلی|۷۵ دلار/);
+});
+
+test('a verified product card preserves a separate cited public FAQ answer', () => {
+  const s = state('این محصول را نشان بده و آیا ایمیل برای خرید لازم است؟', [
+    { name: 'Product_Search', ok: true, source: 'products', results: [product] },
+    facts('faq', [{ ...faq, title: 'ایمیل', excerpt: 'ایمیل اختیاری است.' }]),
+  ]);
+  const reply = `این باکس را ببینید.\n[محصول](${product.url})\n\nایمیل اختیاری است.\n[راهنما](${faq.url})`;
+  const result = modelResult(s, { statusCode: 200, body: { usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+    choices: [{ finish_reason: 'stop', message: { content: reply } }] } });
+  assert.equal(result.success, true);
+  assert.match(result.output, /ایمیل اختیاری است/);
+  assert.match(result.output, /۵۰٬۰۰۰ تومان/);
+  assert(result.output.includes(faq.url));
+  assert(result.output.includes(product.url));
 });
 
 test('decimal thickness names and canonical slugs never authorize their integer components', () => {

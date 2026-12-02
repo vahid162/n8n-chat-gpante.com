@@ -79,6 +79,7 @@ try:
         assert '$2.00' in page.locator('.gpante-admin-overview').inner_text()
         overview = page.locator('.gpante-admin-overview').inner_text()
         assert 'آمادگی پذیرش سؤال جدید' in overview and 'آماده' in overview and '$1.998765433' in overview
+        assert 'پاسخ کامل: نامشخص' in overview and 'پاسخ جایگزین: نامشخص' in overview
         assert 'سلامت ارائه‌دهنده' in overview
         page.locator('summary:has-text("درخواست‌های ردشده پیش از پذیرش")').click()
         assert 'ظرفیت هم‌زمان' in page.locator('details:has(> summary:text-is("درخواست‌های ردشده پیش از پذیرش"))').inner_text()
@@ -276,6 +277,7 @@ try:
         overview = page.locator('.gpante-admin-overview').inner_text()
         assert all(text in overview for text in ['آماده', 'ثبت هزینه بدون سقف ماهانه', '$3.123456789', '$3.443456789'])
         assert all(text not in overview for text in ['بودجهٔ باقی‌مانده', 'سقف ماه، USD', '$2.00'])
+        assert all(text in overview for text in ['پاسخ کامل: 63', 'پاسخ جایگزین: 2', 'نوع پاسخ نامشخص: 0', 'خطا یا قطع‌شده: 0'])
         check('cost tracking shows settled and conservative USD without a monthly ceiling, while the older response still renders its budget')
 
         php('update_option("gptest_menu_diagnostics_mode","missing",false);')

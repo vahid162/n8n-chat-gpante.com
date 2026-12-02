@@ -155,9 +155,10 @@ test('short delivery follow-ups inherit only the latest relevant purchase contex
   for (const q of followups) {
     const s = { ...state(q, []), messages: [...history, { role: 'user', content: q }] };
     assert.equal(requiredSource(s), 'faq', q);
-    assert.equal(groundingError(s, 'فایل شما در حساب آماده دانلود است.'), 'source_required', q);
+    assert.equal(groundingError(s, 'فایل شما در حساب آماده دانلود است.'), q.startsWith('فایل') ? 'source_required' : 'private_order_status', q);
     const consecutive = { ...s, messages: [...s.messages, { role: 'assistant', content: 'راهنمای عمومی' }, { role: 'user', content: 'کی می‌رسه؟' }], chatInput: 'کی می‌رسه؟' };
     assert.equal(requiredSource(consecutive), 'faq');
+    assert.equal(groundingError(consecutive, 'سفارش شما فردا می‌رسد.'), 'private_order_status');
     const changed = { ...s, messages: [...history, { role: 'user', content: 'دوره کورل معرفی کن' }, { role: 'user', content: q }] };
     assert.notEqual(requiredSource(changed), 'faq', q);
   }

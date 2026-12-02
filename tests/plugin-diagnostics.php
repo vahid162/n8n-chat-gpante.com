@@ -108,6 +108,13 @@ check(str_contains($html, '&quot;format&quot;:&quot;dxf&quot;') && str_contains(
     && str_contains($html, 'source_required'), 'allowed nested decision metadata retained');
 check(str_contains($html, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]')
     && !str_contains($html, '19,20,21]'), 'invalid document IDs capped at twenty');
+check(str_contains($html, 'پاسخ کامل: نامشخص') && str_contains($html, 'پاسخ جایگزین: نامشخص'),
+    'older diagnostics reports leave unavailable reply metrics unknown');
+$result['summary'] += array('fulfilled' => 17, 'fallbacks' => 0, 'replyOutcomeUnknown' => 2);
+$html = render_page();
+check(str_contains($html, 'پاسخ کامل: 17') && str_contains($html, 'پاسخ جایگزین: 0')
+    && str_contains($html, 'نوع پاسخ نامشخص: 2') && str_contains($html, 'خطا یا قطع‌شده: 2'),
+    'overview displays separate reply outcome counts including a real zero');
 $before = count($calls);
 $_SERVER['REQUEST_METHOD'] = 'GET';
 denied(405);

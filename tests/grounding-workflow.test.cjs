@@ -8,6 +8,7 @@ function run(question, replies, source, options = {}) {
   const w = build();
   const outputs = new Map();
   const visited = [], modelRequests = [];
+  let pageItems;
   let name = 'Validate Trusted Input', data = { body: { action: 'sendMessage', policyVersion: 2,
     sessionId: 'a'.repeat(64), clientId: 'b'.repeat(64), chatInput: question } }, calls = 0;
   while (name !== 'Return Chat Reply') {
@@ -17,7 +18,10 @@ function run(question, replies, source, options = {}) {
     let branch = 0;
     if (node.type === 'n8n-nodes-base.code') {
       const lookup = key => ({ first: () => ({ json: outputs.get(key) }), itemMatching: () => ({ json: outputs.get(key) }) });
-      data = new Function('$input', '$', node.parameters.jsCode)({ first: () => ({ json: data }) }, lookup)[0].json;
+      data = new Function('$input', '$', node.parameters.jsCode)({
+        first: () => ({ json: data }), all: () => pageItems || [{ json: data }]
+      }, lookup)[0].json;
+      pageItems = undefined;
     } else if (node.type === 'n8n-nodes-base.if') {
       const field = node.parameters.conditions.conditions[0].leftValue.match(/\$json\.(\w+)/)[1];
       branch = data[field] === true ? 0 : 1;
@@ -30,7 +34,25 @@ function run(question, replies, source, options = {}) {
       const message = replies[calls++];
       data = { statusCode: 200, body: { usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
         choices: [{ finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] } };
-    } else if (name.startsWith('Read Public Source')) data = typeof source === 'function' ? source(data.toolRequest) : source;
+    } else if (name.startsWith('Read Public Source')) {
+      const request = data.toolRequest;
+      const response = tool => typeof source === 'function' ? source(tool) : source;
+      const paging = node.parameters.options.pagination?.pagination;
+      if (paging) {
+        assert(paging.limitPagesFetched, 'HTTP paging requires an explicit bound');
+        const [parameter] = paging.parameters.parameters;
+        const value = new Function('$pageCount', `return (${parameter.value.slice(3, -2)})`);
+        const complete = new Function('$json', '$response', '$pageCount',
+          `return (${paging.completeExpression.slice(3, -2)})`);
+        pageItems = [];
+        for (let index = 0; index < paging.maxRequests; index++) {
+          const json = response({ ...request, qs: { ...request.qs, [parameter.name]: value(index) } });
+          pageItems.push({ json });
+          if (!json || complete(data, json, index + 1)) break;
+        }
+        data = pageItems[0].json;
+      } else data = response(request);
+    }
     else assert.fail('Unexpected graph node: ' + name);
     outputs.set(name, data);
     name = w.connections[name].main[branch][0].node;
@@ -39,6 +61,9 @@ function run(question, replies, source, options = {}) {
 }
 const call = (name, args) => ({ tool_calls: [{ id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 const http = body => ({ statusCode: 200, headers: { 'x-wp-total': '1', 'x-wp-totalpages': '1' }, body });
+const catalogPage = (body, total) => ({ statusCode: 200, headers: {
+  'x-wp-total': String(total), 'x-wp-totalpages': String(Math.ceil(total / 5))
+}, body });
 const emailQuestion = 'چرا ایمیل در تسویه حساب پرسیده می‌شود؟';
 
 const feedbackProduct = (name, price, suffix, extra = {}) => ({ id: 55, name, permalink: `https://gpante.com/product/${suffix}/`, status: 'publish',
@@ -118,6 +143,68 @@ test('feedback only offers a box with a confirmed matching shape and safely hand
   const error = run('صفحه دانلود فایل فعال ساز چرا ارور میده', [], null);
   assert.match(error.data.response.output, /نشانی عمومی.*متن خطا/);
   assert.doesNotMatch(error.data.response.output, /جزئیات سفارش/);
+});
+
+test('direct shape search checks later pages before suggesting custom design', () => {
+  const unrelated = Array.from({ length: 5 }, (_, i) =>
+    feedbackProduct('باکس فندقی', 123, `hazelnut-${i}`, { id: i + 1 }));
+  const triangle = feedbackProduct('جعبه مثلثی نمونه', 12000, 'page-two-triangle');
+  const pages = [];
+  const result = run('باکس مثلث شکل میخوام', [], request => {
+    pages.push(request.qs.page);
+    return catalogPage(request.qs.page === 1 ? unrelated : [triangle], 6);
+  });
+  assert.deepEqual(pages, [1, 2]);
+  assert.match(result.data.response.output, /page-two-triangle/);
+  assert.doesNotMatch(result.data.response.output, /hazelnut|تماس با طراح/);
+  assert.equal(result.data.diagnostics.filter(event => event.event === 'source').length, 2);
+  assert.equal(result.data.diagnostics.find(event => event.event === 'execution').toolCalls, 2);
+  assert.equal(result.calls, 0);
+
+  const missing = run('باکس مثلث شکل میخوام', [], request =>
+    catalogPage(request.qs.page === 1 ? unrelated : [{ ...unrelated[0], id: 8 }], 6));
+  assert.match(missing.data.response.output, /تماس با طراح/);
+  assert.equal(missing.data.fallbackReason, 'shape_unverified');
+});
+
+test('direct shape search reports bounded or failed coverage without a premature designer referral', () => {
+  const pages = [];
+  const rows = page => Array.from({ length: 5 }, (_, i) =>
+    feedbackProduct('باکس فندقی', 123, `hazelnut-${page}-${i}`, { id: page * 5 + i }));
+  const bounded = run('باکس مثلث شکل میخوام', [], request => {
+    pages.push(request.qs.page);
+    return catalogPage(rows(request.qs.page), 16);
+  });
+  assert.deepEqual(pages, [1, 2, 3]);
+  assert.match(bounded.data.response.output, /همهٔ نتیجه‌های جست‌وجو در این نوبت بررسی نشد/);
+  assert.equal(bounded.data.fallbackReason, 'incomplete_source');
+  assert.equal(bounded.data.diagnostics.find(event => event.event === 'execution').toolCalls, 3);
+
+  const interrupted = run('باکس مثلث شکل میخوام', [], request =>
+    request.qs.page === 1 ? catalogPage(rows(1), 16) : { statusCode: 503, body: {}, headers: {} });
+  assert.match(interrupted.data.response.output, /خواندن کاتالوگ در این نوبت کامل نشد/);
+  assert.equal(interrupted.data.fallbackReason, 'source_read_failed');
+  assert.equal(interrupted.data.diagnostics.find(event => event.event === 'execution').toolCalls, 2);
+  for (const result of [bounded, interrupted]) {
+    assert.doesNotMatch(result.data.response.output, /تماس با طراح|tel:/);
+    assert.equal(result.calls, 0);
+  }
+});
+
+test('direct free search checks later pages and qualifies paid evidence when coverage is incomplete', () => {
+  const question = 'طرح رایگان نمونه‌شاپ می‌خوام دانلود کنم';
+  const paid = Array.from({ length: 5 }, (_, i) =>
+    feedbackProduct('وکتور نمونه شاپ', 123, `paid-vector-${i}`, { id: i + 1 }));
+  const free = feedbackProduct('وکتور نمونه شاپ', 0, 'page-two-free');
+  const result = run(question, [], request => catalogPage(request.qs.page === 1 ? paid : [free], 6));
+  assert.match(result.data.response.output, /رایگان است/);
+  assert.match(result.data.response.output, /page-two-free/);
+  assert.doesNotMatch(result.data.response.output, /پولی/);
+
+  const partial = run(question, [], request => catalogPage(paid.map(item => ({ ...item, id: item.id + request.qs.page * 10 })), 16));
+  assert.match(partial.data.response.output, /همهٔ نتیجه‌های جست‌وجو.*نسخهٔ پولی/);
+  assert.doesNotMatch(partial.data.response.output, /نسخهٔ رایگان پیدا نشد/);
+  assert.equal(partial.calls, 0);
 });
 
 test('generated graph settles and repairs an unsupported final before reading FAQ and persisting once', () => {

@@ -7,6 +7,8 @@ const SUPPORT_SUBSCRIPTION_TITLE = 'آیا برای دانلود فایل‌ها
 const SUPPORT_FILE = /فایل|وکتور|دانلود|\b(?:cdr|dxf|svg|pdf)\b/i;
 const SUPPORT_PROCESS = /حکاکی|حک کنید|برش|لیزر کنید|ساخت(?:ن)?|بسازید|تولید|مونتاژ/;
 const SUPPORT_SERVICE_ACTION = /خدمات|انجام|می زن(?:ید|ی|ین)|می ساز(?:ید|ی|ین)|برای من|برام|بزنید|ببرید|برش بد(?:ید|ین)|سفارش ساخت|سفارش تولید|ساخت محصول/;
+const SUPPORT_CUT_OR_ENGRAVING_DESIGN = /(?:^|[^\p{L}\d])طرح (?:(?:[^؟?!.،]{1,34}) )?(?:برش|حکاکی)(?=$|[^\p{L}\d])/u;
+const SUPPORT_PHYSICAL_REQUEST = /(?:خدمات|انجام|سفارش) (?:برش|حکاکی|ساخت)|(?:برش|حکاکی|اجرا) (?:بدید|بدین|بزنید|بزنیدش|کنید|کنین|می زنید|می زنیدش|انجام بدید)|(?:حک|لیزر) کنید|ببرید|بسازید/;
 const SUPPORT_SURFACE = /فوم|خودکار|فلز|آهن|چوب|طلق|مقوا|پلکسی|پارچه|شیشه|پلاستیک|نمد|mdf/i;
 const SUPPORT_SINGLE = /(?:سفارش|خرید|می فروش(?:ید|ین)|می ش(?:ه|ود)|ثبت|ساخت).{0,24}(?:تکی|تک عدد|تک نسخه|تک سفارش|یک عدد)|(?:تکی|تک عدد|یک عدد).{0,22}(?:خرید|سفارش|بخر|می ش(?:ه|ود)|بفروش|می فروش(?:ید|ین))/;
 
@@ -82,6 +84,8 @@ function supportIntent(state) {
   const singleOrder = SUPPORT_SINGLE.test(q);
   const previousSingle = followupQuestion && SUPPORT_SINGLE.test(previous);
   if (/آموزش|یادگیری|دوره|مقاله|ترفند/.test(q) || mixed) return null;
+  const designRequest = SUPPORT_CUT_OR_ENGRAVING_DESIGN.test(q);
+  if (designRequest && !SUPPORT_PHYSICAL_REQUEST.test(q)) return null;
   const individualFilePurchase = /جداگانه|یکی یکی|تک تکی|(?:یک|یه|1) (?:طرح|فایل)/.test(q) && /خرید|بخر|تهیه|می فروش|سفارش/.test(q);
   if (explicitFile && (singleOrder || previousSingle || individualFilePurchase) && !SUPPORT_SERVICE_ACTION.test(q)) return supportSingleFile();
   if (singleOrder && !explicitFile && !SUPPORT_PROCESS.test(q) && SUPPORT_FILE.test(previous) && /خرید|بخر|دانلود/.test(previous)) return supportSingleFile();
@@ -99,7 +103,7 @@ function supportIntent(state) {
       || /^فایل.{0,12}برای (?:برش|حکاکی) (?:روی|رو|بر روی).{1,35}[؟?.!]*$/.test(q);
     return genericFile ? { kind: 'reply', output: 'چه متن، لوگو یا طرحی مدنظرتونه؟ بگید تا فایل مرتبط رو پیدا کنیم.' } : null;
   }
-  if (explicitFile || personal || /اشتراک|طرح آماده|فایل آماده|طرح سفارشی|طراحی سفارشی/.test(q)) return null;
+  if (explicitFile || personal || /اشتراک|طرح سفارشی|طراحی سفارشی/.test(q) || !designRequest && /طرح آماده|فایل آماده/.test(q)) return null;
   if (singleOrder && !process && !continuation) {
     return { kind: 'reply', output: 'سلام! منظورتون خرید یک فایل طرحه یا سفارش ساخت محصول؟' };
   }

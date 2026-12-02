@@ -25,9 +25,11 @@ function build() {
   const code = (name, source) => node(name, 'n8n-nodes-base.code', 2, { jsCode: source }, [0, 0]);
   const pg = (name, query, replacement) => node(name, 'n8n-nodes-base.postgres', 2.6,
     { operation: 'executeQuery', query, options: { queryReplacement: replacement, connectionTimeout: 10 } }, [0, 0], { onError: 'continueRegularOutput' });
-  const http = (name, parameters, timeout) => node(name, 'n8n-nodes-base.httpRequest', 4.4,
+  const maxCatalogPages = 3;
+  const http = (name, parameters, timeout, pagination) => node(name, 'n8n-nodes-base.httpRequest', 4.4,
     { ...parameters, options: { timeout, redirect: { redirect: { followRedirects: false } },
-      response: { response: { fullResponse: true, neverError: true, responseFormat: 'json' } } } }, [0, 0], { onError: 'continueRegularOutput' });
+      response: { response: { fullResponse: true, neverError: true, responseFormat: 'json' } },
+      ...(pagination ? { pagination: { pagination } } : {}) } }, [0, 0], { onError: 'continueRegularOutput' });
   const nodes = [
     node('Chat Entry', 'n8n-nodes-base.webhook', 2.2, { httpMethod: 'POST', path: 'gpante-ai-support-v1', authentication: 'headerAuth', responseMode: 'responseNode', options: {} }, [0, 0], { webhookId: 'b4f78fd3-66b8-4a6b-9f98-3461dad39e6c' }),
     code('Validate Trusted Input', chat + '\nreturn [{json: validateTrusted($input.first().json.body)}];'),
@@ -99,14 +101,47 @@ const pendingTool={id:topic?'approved_faq':'direct_catalog',type:'function',func
 try { return [{json:{...state,catalogPlan,faqPrefetch:true,toolCount:1,pendingTool,toolRequest:prepare(topic?'knowledge':'search',args)}}]; }
 catch { return [{json:state}]; }`),
     gate('Read FAQ Without Model', 'faqPrefetch', [0, 0]),
-    http('Read Public Source FAQ', { method: 'GET', url: '={{ $json.toolRequest.url }}', sendQuery: true, specifyQuery: 'json', jsonQuery: '={{ JSON.stringify($json.toolRequest.qs) }}' }, 10000),
+    http('Read Public Source FAQ', { method: 'GET', url: '={{ $json.toolRequest.url }}', sendQuery: true, specifyQuery: 'json', jsonQuery: '={{ JSON.stringify($json.toolRequest.qs) }}' }, 10000, {
+      paginationMode: 'updateAParameterInEachRequest',
+      parameters: { parameters: [{ type: 'qs', name: 'page', value: '={{ $pageCount + 1 }}' }] },
+      paginationCompleteWhen: 'other',
+      completeExpression: '={{ !$json.catalogPlan || $response.statusCode !== 200 || !Array.isArray($response.body) || '
+        + '($response.headers["x-wp-totalpages"] !== undefined ? !(Number($response.headers["x-wp-totalpages"]) > $pageCount) '
+        + ': $response.headers["x-wp-total"] !== undefined ? !(Number($response.headers["x-wp-total"]) > $pageCount * $json.toolRequest.context.perPage) '
+        + ': $response.body.length < $json.toolRequest.context.perPage) }}',
+      limitPagesFetched: true, maxRequests: maxCatalogPages, requestInterval: 0
+    }),
     code('Finish Approved FAQ', catalog + '\n' + chat + '\n' + diagnostics + `\nconst state={...$('Plan Approved FAQ').first().json};
-const facts=shape(state.toolRequest.context,$input.first().json); delete state.toolRequest;
-const next=appendDiagnostic(toolResult(state,facts),toolDiagnostic(state,facts));
+const { context }=state.toolRequest; delete state.toolRequest;
 if (state.catalogPlan) {
-  const {output,fallbackReason}=directCatalogReply(state.catalogPlan,facts);
+  let next=state;
+  let failed=false;
+  let consistent=true;
+  let firstPage, lastPage;
+  const products=new Map();
+  for (const [index, item] of $input.all().slice(0,${maxCatalogPages}).entries()) {
+    const page=index+1;
+    const facts=shape({...context,page},item.json);
+    const pendingTool={...state.pendingTool,id:'direct_catalog_'+page};
+    const read={...next,pendingTool,toolCount:page};
+    next=appendDiagnostic(toolResult(read,facts),toolDiagnostic(read,facts));
+    if (!facts.ok) { failed=true; break; }
+    lastPage=facts.pagination;
+    firstPage ||= lastPage;
+    if (firstPage.total !== lastPage.total || firstPage.totalPages !== lastPage.totalPages) consistent=false;
+    for (const product of facts.results) {
+      if (products.has(product.id)) consistent=false;
+      products.set(product.id,product);
+    }
+  }
+  const coverageComplete=!failed && consistent && lastPage?.hasMore === false;
+  const {output,fallbackReason}=directCatalogReply(state.catalogPlan,{
+    ok:!failed && !!lastPage,results:[...products.values()],pagination:{hasMore:!coverageComplete}
+  });
   return [{json:completeReply(fallbackReason?{...next,fallbackReason}:next,output)}];
 }
+const facts=shape(context,$input.first().json);
+const next=appendDiagnostic(toolResult(state,facts),toolDiagnostic(state,facts));
 const output=verifiedFaqReply(next);
 if (output) return [{json:completeReply(next,output)}];
 const reason=facts.ok?'source_unavailable':'source_read_failed';

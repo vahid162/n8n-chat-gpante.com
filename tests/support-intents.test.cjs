@@ -82,6 +82,14 @@ test('engraving requests distinguish an executed job from a file instead of sear
   assert.equal(ask('آموزش حکاکی روی فلز'), null);
 });
 
+test('named cutting and engraving designs stay searchable even when a quantity or surface is mentioned', () => {
+  for (const q of ['طرح برش جعبه برای ۲۰ عدد میخوام', 'طرح برش باکس چوبی دارید؟', 'طرح آماده حکاکی روی چوب برام پیدا کن', 'طرح جعبه مناسب برش لیزر می‌خوام']) {
+    assert.equal(ask(q), null, q);
+  }
+  assert.match(ask('خدمات برش با طرح برش آماده برای ۲۰ عدد می‌خوام').output, /۱۰۰ عدد یا کمتر/);
+  assert.match(ask('این طرح حکاکی رو برای ۱۵۰ عدد برام حکاکی کنید').output, /contact-us/);
+});
+
 test('exactly 100 units and below are declined while 101 units or more get the right wholesale link', () => {
   for (const q of ['خدمات ساخت ۱۰۰ عدد باکس می‌خوام', 'سفارش حکاکی ٩٩ عدد فلز دارم', 'ساخت تکی جعبه دارید؟']) {
     const reply = ask(q).output;

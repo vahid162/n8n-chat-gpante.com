@@ -753,6 +753,9 @@ function directCatalogReply(plan, facts) {
     && (!plan.shape || item.verifiedShapes?.includes(plan.shape))
     && (plan.free ? item.virtual === true && item.downloadable === true && terms.every(term => normalize(item.name).split(/\s+/).includes(term))
       : /باکس|جعبه/.test(normalize(item.name))));
+  const coverageMessage = !facts.ok ? 'خواندن کاتالوگ در این نوبت کامل نشد.'
+    : facts.pagination?.hasMore !== false ? 'همهٔ نتیجه‌های جست‌وجو در این نوبت بررسی نشد.' : '';
+  const coverageReason = facts.ok ? 'incomplete_source' : 'source_read_failed';
   const supportLink = '[تماس با طراح](' + DESIGNER_CALL_URI + ') · [صفحهٔ تماس](' + CONTACT_URL + ')';
   const label = item => String(item.name).replace(/[\[\](){}`<>\r\n]/g, '').slice(0, 240);
   if (plan.free) {
@@ -762,16 +765,20 @@ function directCatalogReply(plan, facts) {
       const price = item.type === 'variable' ? item.priceRange?.min : item.price;
       return decimalValue(price?.amount) !== null && decimalValue(price?.amount) !== '0';
     });
-    if (paid) return { output: (facts.pagination?.hasMore ? 'این نسخهٔ پولی را پیدا کردم.' : 'در این جست‌وجو نسخهٔ رایگان پیدا نشد.')
-      + ` «${label(paid)}» نسخهٔ پولی موجود است.\n\n[صفحهٔ طرح](${paid.url})`, fallbackReason: 'free_only_paid' };
+    if (paid) return { output: (coverageMessage || 'در این جست‌وجو نسخهٔ رایگان پیدا نشد.')
+      + ` «${label(paid)}» نسخهٔ پولی موجود است.\n\n[صفحهٔ طرح](${paid.url})`, fallbackReason: coverageMessage ? coverageReason : 'free_only_paid' };
     const unknown = items.find(item => !verifiedPrice(item) || item.type === 'variable');
-    if (unknown) return { output: `رایگان بودن «${label(unknown)}» از قیمت فعلی مشخص نیست. قیمت گزینهٔ موردنظر را در صفحهٔ طرح بررسی کنید.\n\n[صفحهٔ طرح](${unknown.url})`, fallbackReason: 'unverified_price' };
-    return { output: (facts.ok ? 'در این جست‌وجو طرحی با این نام پیدا نشد.' : 'خواندن کاتالوگ در این نوبت کامل نشد.')
-      + ' اگر نام دیگر طرح یا نشانی صفحه‌ای را که دیده‌اید دارید، همان را بفرستید.', fallbackReason: facts.ok ? 'source_unavailable' : 'source_read_failed' };
+    if (unknown) return { output: (coverageMessage ? coverageMessage + ' ' : '')
+      + `رایگان بودن «${label(unknown)}» از قیمت فعلی مشخص نیست. قیمت گزینهٔ موردنظر را در صفحهٔ طرح بررسی کنید.\n\n[صفحهٔ طرح](${unknown.url})`,
+      fallbackReason: coverageMessage ? coverageReason : 'unverified_price' };
+    return { output: (coverageMessage || 'در این جست‌وجو طرحی با این نام پیدا نشد.')
+      + ' اگر نام دیگر طرح یا نشانی صفحه‌ای را که دیده‌اید دارید، همان را بفرستید.', fallbackReason: coverageMessage ? coverageReason : 'source_unavailable' };
   }
   if (items.length) return { output: 'این طرح‌ها شکل درخواستی را در مشخصات تأییدشده دارند:\n\n' + items.slice(0, 3).map(item => productCard(item, plan.search).text).join('\n\n') };
+  if (coverageMessage) return { output: coverageMessage + ' هنوز طرحی با این شکل تأیید نشده. نام یا ابعاد تقریبی باکس را بفرمایید تا جست‌وجو دقیق‌تر شود.',
+    fallbackReason: coverageReason };
   return { output: 'ابعاد تقریبی باکس را بفرمایید. اگر عکس نمونه دارید، برای بررسی و طراحی اختصاصی با طراح هماهنگ کنید.\n\n' + supportLink,
-    fallbackReason: facts.ok ? 'shape_unverified' : 'source_read_failed' };
+    fallbackReason: 'shape_unverified' };
 }
 
 function productCard(item, question) {

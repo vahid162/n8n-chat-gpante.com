@@ -27,5 +27,5 @@ test('generated graph passes all nine admission fields and persists bounded diag
   assert.match(node('Admit Request').parameters.options.queryReplacement, /historyCursor.*feedbackRequestId.*feedbackValue/);
   assert.match(node('Finish Request').parameters.query, /finish_v5.*\$5::jsonb,\$6::boolean/);
   assert.match(node('Record Tool Facts 1').parameters.jsCode, /appendDiagnostic\(toolResult/);
-  assert.equal(graph.nodes.length, 73);
+  assert.equal(graph.nodes.filter(node => /^Prepare Model [1-4]$/.test(node.name)).length, 4);
 });

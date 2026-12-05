@@ -963,14 +963,14 @@ function completeReply(state, output) {
   return { ...state, done: true, success: true, output, status: 200, response: { output, policy: state.policy, expiresAt: state.expiresAt, requestId: state.requestId } };
 }
 
-function modelResult(state, response) {
+function modelResult(state, response, completionLimit = 1536) {
   const next = { ...state }; delete next.body; delete next.groundingError;
   let body = response?.body;
   try { if (typeof body === 'string') body = JSON.parse(body); } catch { body = null; }
   const usage = body?.usage;
   const integers = usage && [usage.prompt_tokens, usage.completion_tokens, usage.total_tokens].every(Number.isSafeInteger);
   next.usage = integers && usage.prompt_tokens >= 0 && usage.prompt_tokens <= 1048576
-    && usage.completion_tokens >= 0 && usage.completion_tokens <= 1536
+    && usage.completion_tokens >= 0 && usage.completion_tokens <= completionLimit
     && usage.total_tokens === usage.prompt_tokens + usage.completion_tokens
     ? { prompt: usage.prompt_tokens, completion: usage.completion_tokens, total: usage.total_tokens }
     : { prompt: null, completion: null, total: null };
@@ -1091,4 +1091,4 @@ function finish(result) {
     .trim().slice(0, 8000) || 'لطفاً پرسش خود را روشن‌تر بنویسید.';
 }
 
-module.exports = { validate, budget, finish, failure, validateTrusted, admitted, modelRequest, reserved, modelResult, settled, toolResult, requiredSource, groundingError };
+module.exports = { validate, budget, finish, failure, validateTrusted, admitted, modelRequest, reserved, modelResult, settled, toolResult, requiredSource, groundingError, completeReply, groundingFallback };

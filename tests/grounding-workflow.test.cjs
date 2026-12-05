@@ -7,7 +7,7 @@ const { build } = require('../scripts/build-workflow.cjs');
 function run(question, replies, source, options = {}) {
   const w = build();
   const outputs = new Map();
-  const visited = [], modelRequests = [];
+  const visited = [], modelRequests = [], wireRequests = [];
   let pageItems;
   let name = 'Validate Trusted Input', data = { body: { action: 'sendMessage', policyVersion: 2,
     sessionId: 'a'.repeat(64), clientId: 'b'.repeat(64), chatInput: question } }, calls = 0;
@@ -28,12 +28,22 @@ function run(question, replies, source, options = {}) {
     } else if (node.type === 'n8n-nodes-base.postgres') {
       data = { result: name === 'Admit Request' ? { allowed: true, requestId: 'c'.repeat(32), messages: options.messages ?? [], policy: { version: 2 }, expiresAt: '2026-11-01T00:00:00Z' }
         : name.startsWith('Reserve Model') ? { allowed: true } : name.startsWith('Settle Model') ? { confirmed: options.settlementRefused !== true && options.settlementRefusedRound !== calls } : { saved: true } };
-    } else if (name.startsWith('Call DeepSeek')) {
+    } else if (name.startsWith('Call DeepSeek') || name.startsWith('Call OpenAI')) {
       assert(calls < replies.length, 'no unexpected model dispatch');
       modelRequests.push(data.body);
+      wireRequests.push(data.wireBody);
       const message = replies[calls++];
-      data = { statusCode: 200, body: { usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
-        choices: [{ finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] } };
+      if (message.httpResponse) data = message.httpResponse;
+      else if (name.startsWith('Call OpenAI')) {
+        const output = message.tool_calls ? message.tool_calls.map((call, index) => ({ type: 'function_call', id: `fc_${calls}_${index}`,
+          call_id: call.id, name: call.function.name, arguments: call.function.arguments, status: 'completed' }))
+          : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: message.content }] }];
+        data = { statusCode: 200, body: { status: 'completed', output,
+          usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 } } };
+      } else {
+        data = { statusCode: 200, body: { usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+          choices: [{ finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] } };
+      }
     } else if (name.startsWith('Read Public Source')) {
       const request = data.toolRequest;
       const response = tool => typeof source === 'function' ? source(tool) : source;
@@ -57,7 +67,7 @@ function run(question, replies, source, options = {}) {
     outputs.set(name, data);
     name = w.connections[name].main[branch][0].node;
   }
-  return { data, calls, visited, modelRequests };
+  return { data, calls, visited, modelRequests, wireRequests };
 }
 const call = (name, args) => ({ tool_calls: [{ id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 const http = body => ({ statusCode: 200, headers: { 'x-wp-total': '1', 'x-wp-totalpages': '1' }, body });
@@ -219,7 +229,7 @@ test('generated graph settles and repairs an unsupported final before reading FA
   assert.equal(result.visited.filter(n => n.startsWith('Settle Model')).length, 3);
   assert.equal(result.visited.filter(n => n === 'Finish Request').length, 1);
   const execution = result.data.diagnostics.find(event => event.event === 'execution');
-  assert.equal(execution.workflowVersion, '1.13.0');
+  assert.equal(execution.workflowVersion, '1.14.0');
   assert.match(execution.sourceRevision, /^[a-f0-9]{64}$/);
   assert.equal(execution.modelRounds, 3);
   assert.equal(execution.toolCalls, 1);
@@ -276,6 +286,56 @@ test('generated graph corrects a summary-only lesson by reading the discovered p
   assert.equal(result.visited.filter(n => n.startsWith('Settle Model')).length, 4);
   assert.equal(result.visited.filter(n => n === 'Finish Request').length, 1);
   assert.equal(result.data.toolCount, 2);
+});
+
+test('the fourth-round OpenAI timeout gets one DeepSeek attempt with the same grounded reads', () => {
+  const url = 'https://gpante.com/corel-training/';
+  const record = { id: 123, status: 'publish', is_password_protected: false, content_type: 'page', navigation_only: false,
+    link: url, title: { rendered: 'آموزش کورل' } };
+  const phrase = 'مرحله اول یک سند تازه بسازید.';
+  const result = run('مراحل آموزش کورل را گام به گام توضیح بده', [
+    call('Knowledge_Search', { source: 'site', search: 'کورل', intent: 'learning' }),
+    { content: `${phrase} [آموزش](${url})` },
+    call('Knowledge_Read', { contentId: 123 }),
+    { httpResponse: { error: 'timed out' } },
+    { content: `${phrase} [آموزش](${url})` }
+  ], request => http([{ ...record, [request.context.kind === 'read' ? 'content' : 'excerpt']:
+    { rendered: request.context.kind === 'read' ? phrase : 'آموزش طراحی کورل', protected: false, truncated: false } }]));
+  assert.equal(result.calls, 5);
+  assert.equal(result.data.callIndex, 4);
+  assert.equal(result.data.toolCount, 2);
+  assert.equal(result.data.response.output, `${phrase} [آموزش](${url})`);
+  assert.equal(result.visited.filter(n => n === 'Settle Model 4').length, 2);
+  assert.equal(result.visited.filter(n => n === 'Finish Request').length, 1);
+  assert.deepEqual(result.wireRequests.map(body => body.model), Array(4).fill('gpt-6.2-sol').concat('deepseek-flash'));
+  assert.equal(result.wireRequests[0].reasoning.effort, 'high');
+  assert.equal(result.wireRequests[0].store, false);
+  assert.deepEqual(result.wireRequests[1].input.slice(0, result.wireRequests[0].input.length), result.wireRequests[0].input);
+  assert.equal(result.wireRequests[4].tool_choice, 'none');
+  assert.equal(result.wireRequests[4].messages.filter(message => message.role === 'tool').length, 2);
+  assert(result.wireRequests[4].messages.filter(message => message.role === 'tool')
+    .every(message => message.tool_call_id.startsWith('catalog_call_')));
+  assert(result.data.diagnostics.some(event => event.code === 'openai_switched_to_deepseek'));
+});
+
+test('rate limit switches once, then both provider failures return help without an extra attempt', () => {
+  const result = run(emailQuestion, [{ httpResponse: { statusCode: 429 } }, { httpResponse: { statusCode: 503 } }]);
+  assert.equal(result.calls, 2);
+  assert.equal(result.data.success, true);
+  assert.match(result.data.response.output, /https:\/\/gpante\.com\/faq-ai\//);
+  assert.equal(result.visited.filter(n => n === 'Settle Model 1').length, 2);
+  assert.equal(result.visited.filter(n => n === 'Finish Request').length, 1);
+
+  const unsettled = run(emailQuestion, [{ httpResponse: { statusCode: 429 } }], undefined, { settlementRefused: true });
+  assert.equal(unsettled.calls, 1);
+  assert(!unsettled.visited.includes('Call DeepSeek 1'));
+});
+
+test('a provider safety refusal is never sent to DeepSeek', () => {
+  const result = run(emailQuestion, [{ httpResponse: { statusCode: 200, body: { status: 'incomplete',
+    incomplete_details: { reason: 'content_filter' }, usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 } } } }]);
+  assert.equal(result.calls, 1);
+  assert.equal(result.data.response.error.code, 'model_content_filter');
 });
 
 test('generated graph rejects mixed uncertainty after an empty FAQ and settles the honest correction', () => {

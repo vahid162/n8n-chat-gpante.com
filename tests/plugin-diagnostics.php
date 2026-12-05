@@ -92,7 +92,8 @@ for ($i = 1; $i <= 21; ++$i) {
         'status' => 'ok', 'query' => '<script>query</script>', 'coverage' => 'incomplete',
         'body' => 'private-body', 'url' => 'private-url', 'filters' => array('format' => 'dxf', 'secret' => 'private-filter'),
         'results' => array(array('id' => 123, 'rank' => 1, 'kind' => 'page', 'title' => 'private-title'))),
-        array('event' => 'rejection', 'code' => 'source_required', 'body' => 'private-rejection')));
+        array('event' => 'rejection', 'code' => 'source_required', 'body' => 'private-rejection'),
+        array('event' => 'rejection', 'code' => 'openai_switched_to_deepseek', 'body' => 'private-failover')));
 }
 $_GET = array('operation' => 'markSynthetic', 'request_id' => str_repeat('b', 32));
 $html = render_page();
@@ -101,11 +102,15 @@ check($no_cache === 1, 'administrator diagnostics are not cacheable');
 check(substr_count($html, 'class="postbox gpante-admin-card"') === 20 && substr_count($html, 'name="action" value="gpante_support_synthetic"') === 19, 'twenty turns and only unclassified labels');
 check(!str_contains($html, '<script>') && !str_contains($html, '<img ')
     && str_contains($html, '&lt;script&gt;') && str_contains($html, '&lt;img '), 'all technical/JSON values escaped');
-foreach (array('private-summary', 'private-key', 'private-transcript', 'private-session', 'private-body', 'private-url', 'private-filter', 'private-title', 'private-rejection') as $secret) {
+foreach (array('private-summary', 'private-key', 'private-transcript', 'private-session', 'private-body', 'private-url', 'private-filter', 'private-title', 'private-rejection', 'private-failover') as $secret) {
     check(!str_contains($html, $secret), 'unknown field excluded: ' . $secret);
 }
 check(str_contains($html, '&quot;format&quot;:&quot;dxf&quot;') && str_contains($html, '&quot;rank&quot;:1')
     && str_contains($html, 'source_required'), 'allowed nested decision metadata retained');
+check(str_contains($html, 'جابه‌جایی مدل</td><td colspan="3">پس از خطای OpenAI، مسیر پشتیبان DeepSeek برای ادامهٔ همین نوبت انتخاب شد.')
+    && str_contains($html, '<code>openai_switched_to_deepseek</code>')
+    && str_contains($html, '&quot;code&quot;:&quot;openai_switched_to_deepseek&quot;'),
+    'provider switch displays a dedicated label and preserves its technical code');
 check(str_contains($html, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]')
     && !str_contains($html, '19,20,21]'), 'invalid document IDs capped at twenty');
 check(str_contains($html, 'پاسخ کامل: نامشخص') && str_contains($html, 'پاسخ جایگزین: نامشخص'),

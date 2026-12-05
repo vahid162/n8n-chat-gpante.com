@@ -174,6 +174,10 @@ function gpante_support_diagnostic_steps( $events ) {
 			continue;
 		}
 		if ( 'rejection' === $step['event'] ) {
+			if ( 'openai_switched_to_deepseek' === $step['code'] ) {
+				echo '<tr><td>' . esc_html__( 'جابه‌جایی مدل', 'gpante-support-chat' ) . '</td><td colspan="3">' . esc_html__( 'پس از خطای OpenAI، مسیر پشتیبان DeepSeek برای ادامهٔ همین نوبت انتخاب شد.', 'gpante-support-chat' ) . ' <code>' . esc_html( $step['code'] ) . '</code></td></tr>';
+				continue;
+			}
 			if ( str_starts_with( $step['code'], 'fallback_' ) ) {
 				echo '<tr><td>' . esc_html__( 'پاسخ جایگزین', 'gpante-support-chat' ) . '</td><td colspan="3"><code>' . esc_html( $step['code'] ) . '</code></td></tr>';
 				continue;
@@ -319,7 +323,7 @@ function gpante_support_diagnostics_page() {
 				<?php if ( $tracking_only ) : ?>
 					<h2><?php esc_html_e( 'هزینهٔ محاسبه‌شده، ماه جاری UTC', 'gpante-support-chat' ); ?></h2>
 					<p class="gpante-admin-metric" dir="ltr"><?php echo esc_html( gpante_support_admin_money( $budget['settledNano'] ?? null ) ); ?></p>
-					<p><?php esc_html_e( 'ثبت هزینه بدون سقف ماهانه.', 'gpante-support-chat' ); ?></p>
+					<p><?php esc_html_e( 'ثبت هزینه بدون سقف ماهانه. هزینهٔ محاسبه‌شده ممکن است تعرفهٔ برآوردی را در بر بگیرد.', 'gpante-support-chat' ); ?></p>
 					<p><?php echo esc_html__( 'برآورد محافظه‌کارانه با احتساب مبالغ رزروشده و تسویه‌نشده، USD:', 'gpante-support-chat' ) . ' ' . esc_html( gpante_support_admin_money( $budget['usedNano'] ?? null ) ); ?></p>
 				<?php else : ?>
 					<h2><?php esc_html_e( 'مصرف محافظه‌کارانه، ماه جاری UTC', 'gpante-support-chat' ); ?></h2>

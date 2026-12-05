@@ -20,8 +20,11 @@ function build() {
   const chat = library('src/support-intents.cjs') + '\n' + library('src/chat.cjs').replace(/^const \{ supportIntent, supportFaqReply, supportFaqFallback \} = require\('\.\/support-intents\.cjs'\);$/m, '');
   const catalog = library('src/catalog.cjs');
   const diagnostics = library('src/diagnostics.cjs');
-  const revision = { workflowVersion: '1.13.0', sourceRevision: createHash('sha256')
-    .update(['src/chat.cjs', 'src/support-intents.cjs', 'src/catalog.cjs', 'src/diagnostics.cjs', 'src/system-message.txt', 'scripts/build-workflow.cjs'].map(read).join('\n')).digest('hex') };
+  const dispatch = [chat, diagnostics, library('src/model-providers.cjs'), library('src/model-dispatch.cjs')
+    .replace(/^const .* = require\('\.\/(?:chat|model-providers|diagnostics)\.cjs'\);$/gm, '')].join('\n');
+  const revision = { workflowVersion: '1.14.0', sourceRevision: createHash('sha256')
+    .update(['src/chat.cjs', 'src/support-intents.cjs', 'src/catalog.cjs', 'src/diagnostics.cjs', 'src/model-providers.cjs',
+      'src/model-dispatch.cjs', 'src/system-message.txt', 'scripts/build-workflow.cjs'].map(read).join('\n')).digest('hex') };
   const code = (name, source) => node(name, 'n8n-nodes-base.code', 2, { jsCode: source }, [0, 0]);
   const pg = (name, query, replacement) => node(name, 'n8n-nodes-base.postgres', 2.6,
     { operation: 'executeQuery', query, options: { queryReplacement: replacement, connectionTimeout: 10 } }, [0, 0], { onError: 'continueRegularOutput' });
@@ -32,7 +35,7 @@ function build() {
       ...(pagination ? { pagination: { pagination } } : {}) } }, [0, 0], { onError: 'continueRegularOutput' });
   const nodes = [
     node('Chat Entry', 'n8n-nodes-base.webhook', 2.2, { httpMethod: 'POST', path: 'gpante-ai-support-v1', authentication: 'headerAuth', responseMode: 'responseNode', options: {} }, [0, 0], { webhookId: 'b4f78fd3-66b8-4a6b-9f98-3461dad39e6c' }),
-    code('Validate Trusted Input', chat + '\nreturn [{json: validateTrusted($input.first().json.body)}];'),
+    code('Validate Trusted Input', dispatch + '\nreturn [{json: {...validateTrusted($input.first().json.body),modelDeadline:Date.now()+MODEL_DEADLINE_MS}}];'),
     gate('Input Is Valid', 'valid', [0, 0]),
     pg('Admit Request', 'SELECT gpante_chat.admit_v4($1::text,$2::text,$3::text,$4::text,$5::integer,$6::text,$7::text,$8::text,$9::text) AS result', '={{ [$json.sessionId,$json.clientId,$json.action,$json.chatInput,$json.policyVersion,$json.sendId,$json.historyCursor,$json.feedbackRequestId,$json.feedbackValue] }}'),
     code('Apply Admission', chat + "\nreturn [{json: admitted($('Validate Trusted Input').first().json,$input.first().json.result)}];"),
@@ -41,7 +44,7 @@ function build() {
     pg('Finish Request', 'SELECT gpante_chat.finish_v5($1::text,$2::text,$3::text,$4::text,$5::jsonb,$6::boolean) AS result', '={{ [$json.requestId,$json.success ? $json.output : null,$json.success ? "success" : "error",$json.response?.error?.code || null,JSON.stringify($json.diagnostics || []),Boolean($json.success && $json.fallbackReason)] }}'),
     code('Apply Persistence', chat + "\nconst state=$('Finalize Request').first().json; return [{json: state.success && $input.first().json.result?.saved !== true ? failure('persistence_unavailable') : state}];"),
     node('Return Chat Reply', 'n8n-nodes-base.respondToWebhook', 1.5, { respondWith: 'json', responseBody: '={{ $json.response }}', options: { responseCode: '={{ $json.status || 503 }}', responseHeaders: { entries: [{ name: 'Cache-Control', value: 'no-store, private' }, { name: 'Retry-After', value: '={{ String($json.retryAfter || 0) }}' }] } } }, [0, 0]),
-    node('Release Notes', 'n8n-nodes-base.stickyNote', 1, { content: '## gpante.com — AI Support\nنسخهٔ ۱٫۱۳٫۰ — پیش‌نویس احراز هویت‌شده\n\nمحاسبه و گزارش هزینه در ماه تقویمی UTC، بدون سقف ماهانه پس از migration 010.\nرزرو حسابداری هر فراخوانی: ۰٫۳۲ دلار؛ تسویه بر اساس usage.\nحداکثر ۴ تماس مدل، ۳ ابزار ترتیبی و ۲ گفتگوی هم‌زمان.\nآرشیو مدیریتی مستقل ۳۰روزه؛ سیاست تاریخچه ۳، ۷، ۱۵ یا ۳۰ روز. حذف کاربر فقط دسترسی/زمینه را می‌بندد.\nمسیرهای مستقیم FAQ، خدمات عمده، دانلود دوباره و جست‌وجوی شکل یا طرح رایگان.', height: 330, width: 540 }, [0, 400])
+    node('Release Notes', 'n8n-nodes-base.stickyNote', 1, { content: '## gpante.com — AI Support\nنسخهٔ ۱٫۱۴٫۰\n\nOpenAI GPT‑6.2 Sol (High)، با پشتیبان DeepSeek Flash در همان نوبت.\n۴ دور مدل، ۳ اجرای ابزار و یک تلاش اضافه فقط هنگام جابه‌جایی.\nمحاسبهٔ هزینه برای هر ارائه‌دهنده با migration 012، بدون سقف ماهانه.\nپاسخ مستقیم FAQ و مسیرهای قطعی بدون مدل.', height: 275, width: 540 }, [0, 400])
   ];
   const connections = {};
   const link = (from, to, branch = 0) => {
@@ -59,24 +62,36 @@ function build() {
   link('Finalize Request', 'Finish Request'); link('Finish Request', 'Apply Persistence'); link('Apply Persistence', 'Return Chat Reply');
   for (let i = 1; i <= 4; i++) {
     const n = suffix => `${suffix} ${i}`;
+    const from = suffix => `$('${n(suffix)}').itemMatching(0).json`;
+    const providerTimeout = reserve => `={{ Math.max(1, Math.min(${reserve ? 30000 : 25000}, $json.modelDeadline - $now.toMillis() - ${reserve ? 15000 : 0})) }}`;
     nodes.push(
       code(n('Prepare Model'), chat + `\nreturn [{json:modelRequest($input.first().json,${JSON.stringify(read('src/system-message.txt'))})}];`),
       gate(n('Context Is Invalid'), 'done', [0, 0]),
-      pg(n('Reserve Model'), 'SELECT gpante_chat.reserve_call($1::text,$2::integer) AS result', '={{ [$json.requestId,$json.callIndex] }}'),
-      code(n('Apply Reservation'), chat + `\nreturn [{json:reserved($('${n('Prepare Model')}').first().json,$input.first().json.result)}];`),
+      code(n('Dispatch Model'), dispatch + '\nreturn [{json:prepareModelAttempt($input.first().json)}];'),
+      gate(n('Dispatch Is Done'), 'done', [0, 0]),
+      pg(n('Reserve Model'), 'SELECT gpante_chat.reserve_provider_call($1::text,$2::integer,$3::text,$4::integer) AS result', '={{ [$json.requestId,$json.attemptIndex,$json.modelProvider,$json.callIndex] }}'),
+      code(n('Apply Reservation'), chat + `\nreturn [{json:reserved(${from('Dispatch Model')},$input.first().json.result)}];`),
       gate(n('Reservation Failed'), 'done', [0, 0]),
-      http(n('Call DeepSeek'), { method: 'POST', url: 'https://api.deepseek.com/chat/completions', authentication: 'predefinedCredentialType', nodeCredentialType: 'deepSeekApi', sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify($json.body) }}' }, 25000),
-      code(n('Parse Model'), diagnostics + '\n' + chat + `\nreturn [{json:modelDiagnostic(modelResult($('${n('Apply Reservation')}').first().json,$input.first().json))}];`),
-      pg(n('Settle Model'), 'SELECT gpante_chat.settle_call($1::text,$2::integer,$3::integer,$4::integer,$5::integer) AS result', '={{ [$json.requestId,$json.callIndex,$json.usage.prompt,$json.usage.completion,$json.usage.total] }}'),
-      code(n('Apply Settlement'), chat + `\nreturn [{json:settled($('${n('Parse Model')}').first().json,$input.first().json.result)}];`),
+      gate(n('Use OpenAI'), 'isOpenAi', [0, 0]),
+      http(n('Call OpenAI'), { method: 'POST', url: 'https://api.openai.com/v1/responses', authentication: 'predefinedCredentialType', nodeCredentialType: 'openAiApi', sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify($json.wireBody) }}' }, providerTimeout(true)),
+      http(n('Call DeepSeek'), { method: 'POST', url: 'https://api.deepseek.com/chat/completions', authentication: 'predefinedCredentialType', nodeCredentialType: 'deepSeekApi', sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify($json.wireBody) }}' }, providerTimeout(false)),
+      code(n('Parse Model'), dispatch + `\nreturn [{json:inspectModelAttempt(${from('Apply Reservation')},$input.first().json)}];`),
+      pg(n('Settle Model'), 'SELECT gpante_chat.settle_provider_call($1::text,$2::integer,$3::integer,$4::integer,$5::integer,$6::integer,$7::integer,$8::boolean) AS result', '={{ [$json.requestId,$json.attemptIndex,$json.usage.prompt,$json.usage.completion,$json.usage.total,$json.usage.cached,$json.usage.cacheWrite,$json.allowProviderSwitch] }}'),
+      code(n('Apply Settlement'), dispatch + `\nreturn [{json:finishModelAttempt(${from('Apply Reservation')},${from('Parse Model')},$input.first().json.result)}];`),
+      gate(n('Switch Provider'), 'switchProvider', [0, 0]),
       gate(n('Reply Is Ready'), 'done', [0, 0])
     );
     link(n('Prepare Model'), n('Context Is Invalid')); link(n('Context Is Invalid'), 'Finalize Request');
-    link(n('Context Is Invalid'), n('Reserve Model'), 1); link(n('Reserve Model'), n('Apply Reservation'));
+    link(n('Context Is Invalid'), n('Dispatch Model'), 1); link(n('Dispatch Model'), n('Dispatch Is Done'));
+    link(n('Dispatch Is Done'), 'Finalize Request'); link(n('Dispatch Is Done'), n('Reserve Model'), 1);
+    link(n('Reserve Model'), n('Apply Reservation'));
     link(n('Apply Reservation'), n('Reservation Failed')); link(n('Reservation Failed'), 'Finalize Request');
-    link(n('Reservation Failed'), n('Call DeepSeek'), 1); link(n('Call DeepSeek'), n('Parse Model'));
+    link(n('Reservation Failed'), n('Use OpenAI'), 1);
+    link(n('Use OpenAI'), n('Call OpenAI')); link(n('Use OpenAI'), n('Call DeepSeek'), 1);
+    link(n('Call OpenAI'), n('Parse Model')); link(n('Call DeepSeek'), n('Parse Model'));
     link(n('Parse Model'), n('Settle Model')); link(n('Settle Model'), n('Apply Settlement'));
-    link(n('Apply Settlement'), n('Reply Is Ready')); link(n('Reply Is Ready'), 'Finalize Request');
+    link(n('Apply Settlement'), n('Switch Provider')); link(n('Switch Provider'), n('Dispatch Model'));
+    link(n('Switch Provider'), n('Reply Is Ready'), 1); link(n('Reply Is Ready'), 'Finalize Request');
     if (i === 4) { link(n('Reply Is Ready'), 'Finalize Request', 1); continue; }
     nodes.push(
       code(n('Prepare Tool'), catalog + `\nconst state=$input.first().json; try { const kind={Product_Search:'search',Product_Details:'details',Knowledge_Search:'knowledge',Knowledge_Read:'read',Category_Search:'categories'}[state.pendingTool.function.name]; return [{json:{...state,toolValid:true,toolRequest:prepare(kind,state.pendingTool.function.arguments)}}]; } catch { return [{json:{...state,toolValid:false}}]; }`),
@@ -154,7 +169,7 @@ return [{json:completeReply({...next,fallbackReason:reason},groundingFallback(ne
     n.position = [position[0] + 220, position[1] + 140];
   });
   return { name: 'gpante.com — AI Support — Main', active: false,
-    description: 'نسخهٔ ۱٫۱۳٫۰: پاسخ مستقیم دربارهٔ خدمات عمده، خرید و دریافت فایل، جست‌وجوی شکل و طرح رایگان، و حفظ زمینهٔ دوره.',
+    description: 'نسخهٔ ۱٫۱۴٫۰: OpenAI GPT‑6.2 Sol High با پشتیبان DeepSeek Flash، حفظ منابع همان نوبت و ثبت هزینهٔ هر ارائه‌دهنده.',
     nodes, connections, settings: { executionOrder: 'v1', timezone: 'Asia/Tehran', executionTimeout: 150,
       saveDataSuccessExecution: 'none', saveDataErrorExecution: 'none', saveManualExecutions: false, callerPolicy: 'workflowsFromSameOwner' } };
 }

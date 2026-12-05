@@ -155,13 +155,14 @@ test('site citations and content-read evidence are current-turn bounded; failure
   assert.equal(groundingError(state('آموزش کورل', [{ name: 'Knowledge_Read', source: 'site', ok: false, status: 'api_error' }]), 'پیدا نشد'), 'source_read_failed');
 });
 
-test('model exposes read plus typed site search and every workflow tool round maps read without graph growth', () => {
+test('model exposes read plus typed site search and each tool round maps the same read', () => {
   const request = modelRequest(state('آموزش کورل'), 'system');
   const tools = request.body.tools.map(t => t.function);
   assert(tools.find(t => t.name === 'Knowledge_Search').parameters.properties.source.enum.includes('site'));
   assert.deepEqual(tools.find(t => t.name === 'Knowledge_Read').parameters.required, ['contentId']);
-  const workflow = build(); assert.equal(workflow.nodes.length, 73);
-  assert.match(workflow.description, /۱٫۱۳٫۰/);
+  const workflow = build();
+  assert.equal(workflow.nodes.filter(node => /^Prepare Tool [1-3]$/.test(node.name)).length, 3);
+  assert.match(workflow.description, /۱٫۱۴٫۰/);
   assert(workflow.description.length <= 255, 'workflow metadata fits the connector contract');
   for (let i = 1; i <= 3; i++) assert.match(workflow.nodes.find(n => n.name === 'Prepare Tool ' + i).parameters.jsCode, /Knowledge_Read:'read'/);
 });

@@ -214,4 +214,20 @@ $last_expiry=$options['gpante_support_pricing_review_expiry'];
 $result=new WP_Error('unavailable','fixture');
 $actions['gpante_support_pricing_review']();
 check($options['gpante_support_pricing_review_expiry']===$last_expiry, 'failed read preserves known deadline');
+$result = ['budget'=>['pricingValidUntil'=>gmdate('c', time()-DAY_IN_SECONDS), 'budgetLimitEnabled'=>false],
+    'readiness'=>['reason'=>'pricing_review', 'canAcceptNewTurn'=>false]];
+$actions['gpante_support_pricing_review']();
+ob_start(); $actions['admin_notices'](); $notice=ob_get_clean();
+check(str_contains($notice,'پایان یافته است') && !str_contains($notice,'هفت روز آینده'), 'expired deadline replaces advance warning');
+ob_start(); gpante_support_diagnostic_readiness($result); $card=ob_get_clean();
+check(str_contains($card,'فعلاً متوقف') && str_contains($card,'اعتبار تعرفه پایان یافته')
+    && !str_contains($card,'بودجهٔ باقی‌مانده'), 'tariff expiry is visible even without a monthly cap');
+$result['budget']['pricingValidUntil'] = gmdate('c', time()+30*DAY_IN_SECONDS);
+$result['readiness'] = ['reason'=>'ready', 'canAcceptNewTurn'=>true];
+$actions['gpante_support_pricing_review']();
+ob_start(); $actions['admin_notices'](); $notice=ob_get_clean();
+check($notice==='' && $schedules['gpante_support_pricing_review']===$scheduled, 'renewal clears the alert without rescheduling');
+ob_start(); gpante_support_diagnostic_readiness($result); $card=ob_get_clean();
+check(str_contains($card,'آماده') && !str_contains($card,'فعلاً متوقف')
+    && str_contains($card,gpante_support_admin_time($result['budget']['pricingValidUntil'])), 'ready card shows the renewed deadline');
 echo "Administrator diagnostics: $checks capability, nonce, POST, escaping, allowlist, bounds and read-only checks passed.\n";

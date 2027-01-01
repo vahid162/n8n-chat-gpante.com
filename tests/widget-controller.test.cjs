@@ -895,6 +895,9 @@ test('a pricing block discovered during first history cancels a queued send and 
   widget.submit();
   await widget.respond(0, {messages:previousMessages, answerAvailability:'pricing_review'});
   assert.deepEqual(widget.messages(), previousMessages);
+  assert.equal(widget.elements.notice.hidden, false);
+  assert.match(widget.elements['status-text'].textContent, /ارسال پرسش موقتاً متوقف است/);
+  assert.match(widget.elements['status-text'].textContent, /تاریخچه و جست‌وجوی سایت/);
   assert.equal(widget.elements.status.dataset.state, 'ready');
   assert.equal(widget.elements['status-label'].textContent, 'Paused');
   assert.equal(widget.elements.input.value, 'طرح اسب & برش');

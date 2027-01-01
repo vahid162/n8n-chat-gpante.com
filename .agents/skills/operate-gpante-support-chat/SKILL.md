@@ -2,7 +2,7 @@
 name: operate-gpante-support-chat
 description: "Develop, inspect, diagnose, update and maintain the Persian AI support-chat product for gpante.com and its project repository. Use for its n8n workflows, public catalog retrieval, chat widget, sessions, product requirements and release continuity. Covers the full eligible public catalog. Excludes the separate woo2 product-publication system and unrelated WordPress administration."
 metadata:
-  version: "0.18.0"
+  version: "0.18.1"
 ---
 
 # Operate GPante Support Chat
@@ -15,6 +15,8 @@ Maintain the support-chat product at `https://github.com/vahid162/n8n-chat-gpant
 - Any actual separate child workflow: `gpante.com — AI Support — <Role>`, with a clear English role such as `Product Search` or `Product Details`.
 - Preserve the common prefix and the spaced em dash ` — `. Do not append versions or model/provider names to workflow names. Record release versions in workflow descriptions and maintained context.
 - Names for possible children do not require creating children. Inline tools are valid; add separate workflows when their actual behavior warrants it.
+- Read the live instance preferences before n8n changes. Follow the [shared development rules](../../../AGENTS.md#توسعه-در-محیط-مشترک) and use the existing project checkout. Keep releases under its ignored `dist/`. The installed skill should resolve to this canonical directory. Packaged copies must never supersede the live repository.
+- Check the three published graphs and their drafts against the tracked definitions. Verify the Main and Admin webhook paths separately, the narrow PostgreSQL operations listed in `tests/generated-artifacts.test.cjs`, and the actual role permissions. Audit shared credential use before a change. Never rotate or repurpose a shared connection during chat maintenance.
 
 ## Establish scope and current truth
 
@@ -74,7 +76,8 @@ Maintain the support-chat product at `https://github.com/vahid162/n8n-chat-gpant
 
 ## Current approved operating policy
 
-- Main 1.14.0 uses OpenAI `gpt-6.2-sol` with `reasoning.effort=high` and `store=false` on Responses API. On an eligible technical failure, continue the same turn with `deepseek-flash` in non-Thinking mode. The official alias resolved to the latest stable Flash, DeepSeek-V4.1-Flash-1017, on 2026-12-05. Recheck model mapping, tool support, and official tariffs before changing provider configuration. Do not switch for a safety refusal, missing evidence, or failed ledger write. See [the current routing and limits](references/workflow-v1.md#مسیر-دو-ارائهدهنده-در-main-1140).
+- Main 1.14.0 uses OpenAI `gpt-6.2-sol` with `reasoning.effort=high` and `store=false` on Responses API. On an eligible technical failure, continue the same turn with `deepseek-flash` in non-Thinking mode. Recheck the [official Flash alias and rates](https://api-docs.deepseek.com/quick_start/pricing/) before changing provider configuration. Do not switch for a safety refusal, missing evidence, or failed ledger write. See [the current routing and limits](references/workflow-v1.md#مسیر-دو-ارائهدهنده-در-main-1140).
+- `pricing_review` indicates that the internal tariff review period has ended. Check provider access separately. Keep monitoring in the existing WordPress plugin with its daily review, in-admin notice and widget availability state. Use [the review procedure](../../../docs/answer-availability.md#رفتار-و-پایش) after an authorized renewal. Never renew on a timer or introduce external notifications without an explicit request.
 - Preserve the 150-second execution ceiling, four logical rounds, three tool calls, and at most one extra physical attempt when switching to DeepSeek. Keep the existing evidence and stateless OpenAI tool replay, with provider-specific reasoning kept within the same turn. Do not forward it to DeepSeek or persist it in history, execution logs, or diagnostics.
 - Model costs are recorded per attempt and provider in the UTC calendar month without a monthly amount cap. Preserve reservations, usage settlement, and conservative estimates for unconfirmed usage. Confirm the configured tariff date and official rates when planning operational maintenance. Test model access without generation where possible. Make paid or synthetic live probes only within explicit user authorization.
 - The administrator archive is readable for 30 days from the original question. The administrator sets one global user-history duration of 3/7/15/30 days; default 30, clear enabled. User clear and expiry exclude old messages from model context and keep the administrator archive until its deadline.

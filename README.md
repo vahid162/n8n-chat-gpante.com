@@ -4,6 +4,10 @@
 
 دستیار فارسی [gpante.com](https://gpante.com) برای پیدا کردن طرح‌های برش لیزر، خواندن مشخصات و قیمت جاری و راهنمایی عمومی خرید و دانلود. هدف، محصول قابل توسعه روی n8n و PostgreSQL موجود است؛ همهٔ محصولات مجاز عمومی در دامنهٔ جست‌وجو قرار دارند و محدودیت ۳۰ یا ۵۰ محصول وجود ندارد.
 
+**وضعیت بررسی‌شده در ۱ ژانویهٔ ۲۰۲۷** — [افزونهٔ رسمی ۰٫۱۹٫۰](https://github.com/vahid162/n8n-chat-gpante.com/releases/tag/wordpress-v0.19.0) و Main ۱٫۱۴٫۰ فعال‌اند. برای مشاهدهٔ آمادگی سرویس و موعد بازبینی تعرفه به «چت پانته ← کیفیت و منابع» در وردپرس مراجعه کنید. [راهنمای پایش](docs/answer-availability.md#رفتار-و-پایش) و [مرزهای توسعه در محیط مشترک](AGENTS.md#توسعه-در-محیط-مشترک) وضعیت جاری و روش نگهداری را توضیح می‌دهند.
+
+## سابقهٔ انتشارهای پیشین
+
 **۴نوامبر۲۰۲۶ — نصب و بررسی شد:** افزونهٔ رسمی **[0.14.0](https://github.com/vahid162/n8n-chat-gpante.com/releases/tag/wordpress-v0.14.0)** و Main **1.9.1** فعال‌اند؛ migration008 با حفظ تنظیمات، سیاست، تاریخچه و دفتر مالی اعمال شد. گزارش مدیریت از SQL008 ارتقا یافته؛ bundle منتشرشدهٔ Admin1.4.0 تغییر نکرده و توضیح entity آن1.5.0 است. [رفتار، شواهد و حدود](docs/assistant-reliability.md).
 
 **وضعیت در ۳۰ اکتبر ۲۰۲۶:** افزونهٔ رسمی **[0.13.0](https://github.com/vahid162/n8n-chat-gpante.com/releases/tag/wordpress-v0.13.0)** نصب و Main **1.8.2** منتشر و بررسی شده‌اند؛ Admin **1.4.0** و Retention **1.2.0** حفظ شده‌اند. هر۱۹فایل runtime و asset عمومی با ZIP رسمی و منبع برابر است؛ تنظیمات اتصال/ظاهر، سیاست، بودجه و SQL تغییر نکرده‌اند. تاریخچهٔ واقعی، پرچم‌های عمومی محصول و تماس بومیِ intercept‌شده در سه اندازه تأیید شدند؛ آزمون پاسخ تولیدشده با تماس پولی انجام نشد. [رفتار و شواهد](docs/product-delivery-handoff.md).
@@ -59,7 +63,7 @@
 | Admin در n8n | مدیریت خصوصی آرشیو/سیاست، با کلید مستقل و بدون تماس مدل |
 | Retention در n8n | پاک‌سازی ساعتی؛ اجرای طبیعی زمان‌بندی نیز مشاهده شد |
 | افزونهٔ وردپرس | [GPante Support Chat](wordpress-plugin/gpante-support-chat/readme.txt) و [بسته‌های رسمی](https://github.com/vahid162/n8n-chat-gpante.com/releases) |
-| مهارت نگهداری | [operate-gpante-support-chat](.agents/skills/operate-gpante-support-chat/SKILL.md)، نسخهٔ ۰٫۱۸٫۰؛ منبع اصلی در همین مخزن |
+| مهارت نگهداری | [operate-gpante-support-chat](.agents/skills/operate-gpante-support-chat/SKILL.md)، نسخهٔ ۰٫۱۸٫۱ در همین مخزن |
 
 سامانهٔ جداگانهٔ `woo2` برای انتشار محصول است. چت عمومی به ابزارهای مدیریت، تلگرام، Nextcloud، بارگذاری فایل یا state آن سامانه متصل نیست.
 
